@@ -1,6 +1,6 @@
 # Githly 原生开发进度
 
-当前 Cargo 版本为 0.1.13。自动 CI 和标签发布的目标是 Windows x64。
+当前 Cargo 版本为 0.1.14。自动 CI 和标签发布的目标是 Windows x64。
 
 ## 技术与构建
 

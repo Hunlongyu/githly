@@ -330,12 +330,16 @@ printf 'test-token\0/\0'
     let mut app = Headless::start(config).unwrap();
     let choose = |app: &mut Headless, path: &std::path::Path| {
         app.press("id:project-menu").unwrap();
-        // Git may remember Windows paths with forward slashes after opening them.
+        // Git may expand an 8.3 temp path when it remembers the repository.
+        let expected = path.canonicalize().unwrap();
         let label = app
             .screen()
             .texts()
             .into_iter()
-            .find(|name| std::path::Path::new(name) == path)
+            .find(|name| {
+                let candidate = std::path::Path::new(name);
+                candidate.is_absolute() && candidate.canonicalize().is_ok_and(|p| p == expected)
+            })
             .expect("recent project in the menu");
         app.press(&format!("role:menuitemcheckbox[{label}]"))
             .unwrap();

@@ -1099,12 +1099,16 @@ mod tests {
         config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
         let mut app = Headless::start(config).unwrap();
         app.wait_for("text:file-03").unwrap();
+        // Git can expand the Windows short path used by the temporary directory.
+        let root = dir.path().canonicalize().unwrap();
         let visible_tip = |app: &Headless| {
             app.screen()
                 .texts()
                 .into_iter()
                 .map(PathBuf::from)
-                .find(|p| p.parent() == Some(dir.path()))
+                .filter(|p| p.is_absolute())
+                .filter_map(|p| p.canonicalize().ok())
+                .find(|p| p.parent() == Some(root.as_path()))
         };
         let center =
             |app: &Headless, row| app.screen().layout(row).unwrap().unwrap().bounds.center();
@@ -1122,7 +1126,7 @@ mod tests {
         // The pointer remains inside this row, then intentionally moves to its new center.
         app.hover("text:file-03").unwrap();
         app.run_for(Duration::from_millis(750)).unwrap();
-        assert_eq!(visible_tip(&app), Some(dir.path().join("file-03")));
+        assert_eq!(visible_tip(&app), Some(root.join("file-03")));
         for (drag, original, replacement, next) in [
             (true, "text:file-03", "text:file-04", "file-05"),
             (false, "text:file-05", "text:file-06", "file-07"),
@@ -1144,7 +1148,7 @@ mod tests {
             assert_eq!(visible_tip(&app), None);
             app.hover(&format!("text:{next}")).unwrap();
             app.run_for(Duration::from_millis(750)).unwrap();
-            assert_eq!(visible_tip(&app), Some(dir.path().join(next)));
+            assert_eq!(visible_tip(&app), Some(root.join(next)));
         }
     }
 

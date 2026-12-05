@@ -785,7 +785,10 @@ mod worktree_tests {
         );
         std::fs::rename(&unavailable, extra.path().join("offline")).unwrap();
         let entries = futures_lite::future::block_on(git.worktree_entries(dir.path())).unwrap();
-        let other = entries.iter().position(|t| t.path == linked).unwrap();
+        let other = entries
+            .iter()
+            .position(|t| t.branch.to_string() == "review")
+            .expect("linked worktree on the review branch");
         let other_path = entries[other].path.display().to_string();
         let current = format!("role:option[{}]", entries[0].path.display());
         let missing = entries.iter().find(|t| !t.available).unwrap();
