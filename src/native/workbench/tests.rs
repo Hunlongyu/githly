@@ -280,6 +280,8 @@ fn project_menu_keeps_the_current_workspace_until_replacement_succeeds_or_it_is_
     let (first, git) = fixture(1);
     let (second, _) = fixture(2);
     let invalid = tempfile::tempdir().unwrap();
+    // Stop Git from discovering a parent repository when TEMP is inside a checkout.
+    std::fs::write(invalid.path().join(".git"), "gitdir: missing\n").unwrap();
     let hook = second.path().join(".git/hooks/switch-test-monitor");
     let started = second.path().join(".git/switch-started");
     let release = second.path().join(".git/switch-release");
