@@ -2,52 +2,56 @@
 
 ## 构建与发布
 
-`.github/workflows/windows.yml` 使用 Windows 2025 Runner、仓库固定的 Rust 1.99.1 和 Cargo.lock。推送、PR、手动运行执行格式检查、测试、Clippy、Release 构建及打包；仅稳定 `vX.Y.Z` 标签会发布 GitHub Release，且必须与 Cargo.toml 版本完全一致。
+`.github/workflows/windows.yml` 在 Windows 2025 x64 上使用仓库固定的 Rust 1.99.1 和 Cargo.lock。主分支推送、PR 和手动运行会执行格式检查、测试、Clippy、Release 构建及便携版打包。与 Cargo.toml 版本一致的稳定 `vX.Y.Z` 标签会额外构建 Inno 安装包并发布 Windows GitHub Release。
 
 本地打包使用 PowerShell 7.3 或更高版本。
 
 ```powershell
-cargo build --release --locked
-./scripts/install-inno.ps1
-./scripts/package.ps1 -Tag v0.1.12
+./scripts/package.ps1 -SkipInstaller
 ```
 
-编译器脚本从官方不可变版本地址下载 Inno Setup 6.7.4，验证固定 SHA-256、Windows 签名及发布者，便携解压到 `target/tools`，不注册文件关联。也可使用 PATH 中已有的 Inno Setup 6。仅需要便携包时使用 `./scripts/package.ps1 -SkipInstaller`。
+构建脚本为 x64 MSVC 目标及其原生依赖启用 `+crt-static`，生成 `target/x86_64-pc-windows-msvc/release/githly.exe`。CI 用 MSVC 的 `dumpbin /DEPENDENTS` 检查 EXE 的运行库导入。[Rust C 运行库链接说明](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
 
-`dist/release` 包含：
+Githly 直接用 Rust 类型构造控件。脚本在 `target/nsh-host` 中复用 NSH 0.8.1 的两处源码补丁。Windows 宿主将按名称注册基础控件的回退改为空注册表。引擎在启用 `js-core` 时注册 JavaScript 绑定，纯 Rust 构建仅合并宿主提供的 UI 注册表。脚本校验修改前后的源码散列，从项目锁文件派生本地补丁的锁文件。Windows 测试使用相同补丁，可运行 `./scripts/build-windows.ps1 -Mode Test`。本机已缓存依赖时可加 `-Offline`。[NSH 0.8.1 宿主注册表](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-platform-windows/src/app.rs#L90-L104) · [NSH 引擎注册点](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-engine/src/lib.rs#L2576-L2583)
 
-- `Githly-X.Y.Z-windows-x64.zip` 解压后只有 `Githly.exe`。GPUI Component 的许可证保存在 ZIP 注释中。
+打包脚本先增量构建 Windows Release，再将 EXE 复制到 `dist/release` 并生成便携版更新文件。传入 `-Executable` 会直接打包指定的文件。要包含安装包，先运行 `./scripts/install-inno.ps1`，再运行 `./scripts/package.ps1`。安装编译器脚本会校验官方 Inno Setup 6.7.4 的 SHA-256、Windows 签名和发布者，再解压到 `target/tools`。也可使用 PATH 中已有的 Inno Setup 6。
+
+`dist/release` 包含以下 Windows 产物。
+
+- `Githly-X.Y.Z-windows-x64.exe` 可直接运行。EXE 的 Windows 资源包含 NSH 和 Lucide 的许可证。
+- `Githly-X.Y.Z-windows-x64.zip` 解压后只有 `Githly.exe`，与独立 EXE 字节一致。ZIP 注释也包含许可证。
 - `Githly-X.Y.Z-windows-x64-setup.exe`
-- `update-windows-x64-portable.json`：便携 ZIP 的版本、更新说明、字节数和 SHA-256。
-- `update.json`：版本、版本说明地址、安装包地址 / 字节数 / SHA-256。
-- `SHA256SUMS.txt`：以上文件的校验值。
+- `latest.json` 是 NSH 更新清单，Windows 构建包含单文件与 Inno 两项。`-SkipInstaller` 生成的清单仅包含单文件。
+- `update-windows-x64-portable.json` 和 `update.json` 为已发布的旧客户端保留原协议，分别指向便携 ZIP 和 Inno 安装包。
+- `SHA256SUMS.txt` 记录本次产物的 SHA-256。
 
-确认版本和产物后，由维护者提交变更并推送对应版本标签。工作流使用 CHANGELOG.md 中对应版本的条目生成 Release 说明，并附上该标签的安装包和便携包下载入口。
+确认版本和产物后，由维护者推送对应版本标签。发布任务只读取本次 Windows 构建的产物，逐项核对 NSH 清单和兼容清单与实际文件的 URL、长度及 SHA-256。发布说明来自 CHANGELOG.md 中对应版本的条目。
 
-安装包最低 Windows 10，按用户安装到 `%LOCALAPPDATA%/Programs/Githly`，不要求管理员权限。升级关闭占用文件的应用前使用正常安装向导，不强行终止；应用内发起的升级成功后由安装向导自动启动新版。用户配置保留在 `%APPDATA%/githly`，卸载也不删除配置。安装和升级都会创建当前用户的桌面快捷方式。便携版使用独立 ZIP，应用更新时在原目录暂存并替换当前程序，替换成功后自动重启到原路径。
-
-## macOS 和 Linux 安装包
-
-`.github/workflows/desktop.yml` 在原生运行器上执行测试、Clippy、Release 构建、打包和启动检查。macOS 无 Metal 设备时验证应用签名、包结构及无窗口界面测试。普通分支构建按架构上传 DMG 和 Debian 测试包。发布稳定标签时，发布任务会等待各平台构建完成，核对清单后将安装包上传到 GitHub Release。
-
-在对应平台运行 `cargo build --release --locked` 后，可用 `bash scripts/package-unix.sh <platform>` 生成同样的包。平台标识为 `macos-arm64`、`macos-x64`、`linux-x64`。Windows x64 客户端继续读取 `update.json`；新平台读取 `update-<platform>.json`，校验版本、下载地址、字节数和 SHA-256，用户点击安装后，macOS 从只读挂载的 DMG 校验并替换应用包，Ubuntu 通过系统授权运行 APT；安装成功后自动启动新版。
-
-从 v0.1.2 之后的正式版开始，Linux 下载栏同时提供 DEB 和 x86_64 AppImage。AppImage 的平台标识为 `linux-x64-appimage`。CI 在 Ubuntu 22.04 编译，校验固定版本的 linuxdeploy 和 AppImage runtime，并在 Ubuntu 及 Fedora 上启动同一个包。客户端使用 `update-linux-x64-appimage.json` 校验下载，在原文件所在目录完成替换，然后自动重启到新 AppImage。
+最低系统为 Windows 10 1809。Inno 安装包按用户安装到 `%LOCALAPPDATA%/Programs/Githly`，同时写入许可文件、桌面快捷方式和卸载记录。通过安装版发起更新会运行新版本的安装向导，完成后启动新版。用户配置存放在 `%APPDATA%/githly`，卸载后保留。单文件版按当前 EXE 的实际路径替换并重启，和其他文件放在同一目录也能使用。
 
 ## 客户端检查与镜像
 
-每次启动自动检查一次，也可以在「设置 → 关于」中点击「检查更新」。两种方式都沿用服务端限流冷却时间。检测到新版本后，可从关于页或窗口右上角的更新图标打开更新说明。
+应用每次启动自动检查一次，也可以在「设置 → 关于」中点击「检查更新」。检测到新版本后，可从关于页或窗口右上角的更新按钮打开更新说明。
 
-各平台共用 `self_update` 的 GitHub 后端查询最新正式 Release 并比较版本。Githly 按平台、架构和发行形式精确匹配资产，从同一份响应取得更新日志、文件大小和 SHA-256。资产缺少摘要时读取该版本标签下的清单。API 不可用或处于限流冷却期时，从 GitHub Release 读取对应发行形式的最新清单。用户在更新弹窗中查看日志、下载进度并应用更新。
+客户端读取 Githly 官方 GitHub Releases 的 `releases/latest/download/latest.json`。NSH 按 SemVer 和下表的平台键选择更新。Githly 核对资产地址是否属于对应版本的官方 Release，并按发行形式安装。
 
-更新包优先直连，失败后依次尝试内置的 [GH-Proxy](https://gh-proxy.com/en/docs/github-accelerator/) 和 [GHFast](https://ghfast.top/)。镜像只负责传输包内容，版本和摘要由 GitHub 提供。重试从零重新显示进度，长度或摘要不匹配的文件不会交给安装程序。
+| NSH 平台键 | 下载资产 |
+| --- | --- |
+| `windows-x86_64` | 独立 Windows EXE，可更新单文件和从 ZIP 解压的新版 |
+| `windows-x86_64-inno` | Inno Setup EXE |
 
-网络使用 Windows WinHTTP 的系统代理及证书校验，禁止 HTTPS 降级跳转。清单上限 1 MiB；安装包上限 256 MiB，使用 64 KiB 缓冲写入缓存，下载后核对字节数与 SHA-256，启动安装前再核对一次。保留单个已验证安装包，避免每个版本堆积完整下载。网络有连接 / 读取超时和总读取预算。
+更新包优先从 GitHub 下载，直连失败后可通过 GH-Proxy 和 GHFast 获取同一资产。每次下载均使用从 GitHub 清单取得的长度与 SHA-256 进行校验。仅校验通过的文件才可安装。
+
+Windows 通过 NSH 的原生 Rust 网络接口 `nsh_engine::net` 获取清单并分块下载更新包。该接口使用 ureq 和 rustls，由 Windows 校验服务器证书。网络组件优先读取代理环境变量，也支持 Windows 设置中手动填写的单一代理地址。使用 PAC/WPAD 的环境可以通过 `HTTPS_PROXY` 指定代理，用 `NO_PROXY` 指定直连主机。更新请求逐次检查重定向地址，只接受 HTTPS。
+
+NSH 0.8.1 的内置安装流程把 Windows 应用目录作为更新单位，下载前会核对 EXE 旁的 `nsh/app.json` 和 `nsh/assets/nsh-updater.json`。Githly 的便携版允许用户将 EXE 放在任意目录，因此通过 `nsh-updater` 验证版本、大小和 SHA-256 后，仅替换正在运行的 EXE。安装版使用同一套校验，再交给 Inno Setup 升级。[NSH 原生 Rust 更新说明](https://nsh.dev/docs/app-updates/#rust-apps)
 
 ## 当前验收边界
 
-本机 Release 构建、Inno Setup 6.7.4 编译、ZIP 打包及清单 / 文件摘要核对已通过，错误标签也会被拒绝。自动化测试覆盖新旧版本判断、限流冷却、下载镜像回退与发行形式隔离、下载截断 / 中断 / 校验失败及安装程序无法启动。干净 Windows 安装、跨版本升级、卸载及真实安装失败恢复仍待验收。
+干净 Windows 安装、跨版本升级、卸载及真实安装失败恢复仍待验收。
 
 当前使用 GitHub 的 HTTPS 元数据和 SHA-256 校验更新包。代码签名和独立清单签名仍待实现。
 
-实现依据：[GitHub 限流规则](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)、[WinHTTP 重定向选项](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags)、[Inno Setup 官方下载](https://jrsoftware.org/isdl.php)及[安装命令行参数](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)。
+更新协议、网络实现和代理变量可查阅对应版本的文档与源码。[nsh-updater 0.8.1](https://docs.rs/nsh-updater/0.8.1/nsh_updater/) · [NSH 0.8.1 原生网络实现](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-engine/src/net.rs) · [ureq 3.5.2 代理设置](https://docs.rs/ureq/3.5.2/ureq/struct.Proxy.html#method.try_from_env)
+
+Windows 安装器的版本和命令行参数见官方文档。[Inno Setup 官方下载](https://jrsoftware.org/isdl.php) · [安装命令行参数](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)

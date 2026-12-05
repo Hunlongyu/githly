@@ -31,7 +31,6 @@ macro_rules! formatted_messages {
 }
 
 messages! {
-    status_columns => "左位为暂存区状态，右位为工作区状态，· 表示无更改", "Left: index status. Right: working tree status. A dot means unchanged.";
     filter_paths => "按路径筛选更改", "Filter changes by path";
     search_history => "搜索说明、作者、哈希", "Search message, author, hash";
     choose_git_exe => "选择 Git 可执行文件", "Select Git executable";
@@ -49,11 +48,7 @@ messages! {
     recent_cleared => "已清除最近项目记录", "Recent projects cleared";
     close_project => "关闭项目", "Close project";
     upstream_missing => "上游跟踪记录在本地不可用，暂时无法计算提交数量", "The upstream ref is unavailable locally. Ahead and behind counts are unknown.";
-    no_upstream => "未设置上游", "No upstream";
-    no_upstream_tip => "当前分支没有上游跟踪关系，无法计算待推送与待拉取数量", "Set an upstream branch to see ahead and behind counts.";
     toggle_theme => "切换明暗主题", "Toggle light or dark theme";
-    switch_light => "切换为浅色", "Switch to light theme";
-    switch_dark => "切换为深色", "Switch to dark theme";
     settings => "设置", "Settings";
     general => "通用", "General";
     about => "关于", "About";
@@ -65,13 +60,8 @@ messages! {
     repository_link => "GitHub 仓库", "GitHub repository";
     feedback => "意见反馈", "Feedback";
     update_available_tip => "有新版本，查看更新日志", "Update available · View release notes";
-    #[cfg(not(target_os = "macos"))]
-    settings_shortcut => "设置  Ctrl+,", "Settings  Ctrl+,";
-    #[cfg(target_os = "macos")]
-    settings_shortcut => "设置  ⌘,", "Settings  ⌘,";
     switching_branch => "正在切换分支…", "Switching branches…";
     loading_project => "正在读取项目…", "Loading project…";
-    project_opened => "已打开项目", "Project opened";
     config_dir_missing => "无法定位配置目录", "Could not locate the configuration directory";
     invalid_config => "配置文件格式无效，原文件已保留", "Invalid settings file. The original file was preserved.";
     unsupported_config => "不支持此配置文件版本，原文件已保留", "Unsupported settings version. The original file was preserved.";
@@ -112,49 +102,25 @@ messages! {
     cherry_picking => "拣选中", "Cherry-picking";
     reverting => "还原提交中", "Reverting";
     bisecting => "二分定位中", "Bisecting";
-    appdata_missing => "无法定位应用数据目录", "Could not locate the application data directory";
-    #[cfg(windows)]
-    register_launch => "无法注册 Githly 启动请求", "Could not register the Githly launch handler";
-    create_window => "无法创建 Githly 窗口", "Could not create the Githly window";
     #[cfg(windows)]
     instance_lock => "无法创建 Githly 单实例锁", "Could not create the Githly single-instance lock";
     instance_not_ready => "已有 Githly 进程，但主窗口尚未就绪", "Githly is running, but its window is not ready";
     path_too_long => "仓库路径过长", "Repository path is too long";
     instance_unresponsive => "已有 Githly 窗口未响应启动请求", "The existing Githly window did not respond";
     launch_rejected => "已有 Githly 窗口未接受启动请求", "The existing Githly window declined the launch request";
-    #[cfg(windows)]
-    window_handle => "无法取得主窗口句柄", "Could not get the main window handle";
-    #[cfg(windows)]
-    no_win32_handle => "缺少 Win32 窗口句柄", "Missing Win32 window handle";
-    #[cfg(windows)]
-    receive_launch => "无法接收重复启动请求", "Could not receive additional launch requests";
-    #[cfg(windows)]
-    mark_window => "无法标记主窗口", "Could not register the main window";
-    invalid_version => "更新版本号无效", "Invalid update version";
     stable_only => "仅支持正式版本更新", "Only stable updates are supported";
-    invalid_notes => "更新说明地址不属于本项目", "Release notes URL does not belong to this project";
     invalid_installer_url => "安装包地址不属于本项目或版本不匹配", "Installer URL does not match this project and version";
     invalid_checksum => "安装包校验信息无效", "Invalid installer checksum";
     installer_too_large => "安装包大小超出限制", "Installer exceeds the size limit";
-    invalid_release => "GitHub 版本信息格式无效", "Invalid GitHub release metadata";
-    no_release => "尚无正式版本", "No stable release is available";
-    invalid_manifest => "更新清单格式无效", "Invalid update manifest";
+    missing_update_manifest => "当前发行版尚未提供 NSH 更新清单。", "The current release does not yet provide an NSH update manifest.";
     update_cache_dir => "无法定位更新缓存目录", "Could not locate the update cache directory";
     installer_failed => "安装包下载失败", "Installer download failed";
-    installer_in_use => "旧安装包正在使用，请稍后重试", "The previous installer is in use. Try again later.";
-    installer_incomplete => "安装包不完整或大小不匹配", "Installer is incomplete or its size does not match";
-    checksum_failed => "安装包 SHA-256 校验失败", "Installer SHA-256 verification failed";
     #[cfg(any(windows, target_os = "linux"))]
     installer_launch_failed => "无法启动安装程序，当前版本仍可使用", "Could not start the installer. You can keep using the current version.";
     search_branches => "搜索分支", "Search branches";
     remote_branches => "远程分支", "Remote branches";
     local_branches => "本地分支", "Local branches";
-    collapsed => "已折叠", "collapsed";
-    expanded => "已展开", "expanded";
-    current => "当前", "Current";
     switch => "切换", "Switch";
-    no_branches => "暂无分支", "No branches";
-    no_matching_branches => "没有匹配的分支", "No matching branches";
     invalid_image => "文件损坏、格式不支持或解码尺寸过大", "Image is corrupt, unsupported, or too large to decode";
     parse_svg => "SVG 文件无法解析", "Could not parse SVG";
     svg_size => "SVG 尺寸无法预览", "Cannot preview this SVG at its specified size";
@@ -182,8 +148,6 @@ messages! {
     #[cfg(windows)]
     installer_opened => "安装向导已打开，更新完成后会自动启动新版 Githly。", "The installer is open. Githly will restart after the update.";
     notes_unavailable => "此版本未提供更新说明。", "No release notes are available for this version.";
-    #[cfg(windows)]
-    invalid_portable_zip => "便携包缺少有效的 Githly.exe。", "The portable ZIP does not contain a valid Githly.exe.";
     restarting => "更新已安装，正在重新启动 Githly…", "Update installed. Restarting Githly…";
     release_notes => "更新日志", "Release notes";
     install_update => "安装更新…", "Install update…";
@@ -194,10 +158,6 @@ messages! {
     no_git => "尚未找到可用的 Git", "No usable Git installation found";
     open_local => "加载本地项目", "Open local project";
     drop_repository => "选择仓库文件夹，或将文件夹拖到这里", "Choose a repository folder or drop it here";
-    #[cfg(not(target_os = "macos"))]
-    open_shortcut => "打开本地仓库  Ctrl+O", "Open local repository  Ctrl+O";
-    #[cfg(target_os = "macos")]
-    open_shortcut => "打开本地仓库  ⌘O", "Open local repository  ⌘O";
     history_display => "历史显示配置", "History display options";
     show_hash => "显示提交哈希", "Show commit hash";
     show_tags => "显示标签", "Show tags";
@@ -207,27 +167,19 @@ messages! {
     tracked => "已跟踪的更改", "Tracked changes";
     calculating_stats => "正在计算增删行数…", "Counting added and deleted lines…";
     stats_unavailable => "统计暂不可用，稍后自动重试", "Line counts unavailable. Githly will retry.";
-    partial_stats => "部分文件无文本统计", "Some files have no line counts";
     partial_stats_suffix => " · 部分文件无文本统计", " · Some files have no line counts";
     no_stashes => "暂无储藏", "No stashes";
-    searching => "搜索中…", "Searching…";
-    loading => " · 加载中…", " · Loading…";
     new_history => " · 有新历史，回到顶部自动更新", " · New commits. Scroll to the top to refresh.";
     end_of_history => " · 已到底", " · End of history";
     search_loaded => " · 搜索已加载记录", " · Searching loaded commits only";
     graph => "关系图", "Graph";
-    list => "列表", "List";
     commit_message => "提交说明", "Commit message";
-    author => "作者", "Author";
-    commit_time => "提交时间", "Commit time";
     local_changes => "本地更改", "Local changes";
     empty_tree => "空树", "empty tree";
     full_message => "完整说明", "Full message";
     close_details => "关闭详情", "Close details";
     previous_change => "上一处变化", "Previous change";
     next_change => "下一处变化", "Next change";
-    no_worktrees => "没有可用的工作树", "No available worktrees";
-    loading_worktrees => "正在读取工作树…", "Loading worktrees…";
     no_more_history => "没有可继续读取的历史", "No more history to load";
     read_history => "无法读取历史输出", "Could not read history output";
     history_timeout => "读取更多历史超时", "Loading more history timed out";
@@ -248,7 +200,9 @@ messages! {
     #[cfg(windows)]
     https_required => "更新连接必须使用 HTTPS", "Update connections require HTTPS";
     #[cfg(windows)]
-    missing_host => "缺少服务器地址", "Missing server address";
+    too_many_redirects => "更新请求重定向次数过多", "Too many redirects while checking for updates";
+    #[cfg(windows)]
+    incomplete_response => "更新响应不完整", "Update response is incomplete";
     update_size_limit => "更新文件超过大小限制", "Update file exceeds the size limit";
     #[cfg(windows)]
     request_timeout => "更新请求超时", "Update request timed out";
@@ -259,27 +213,21 @@ messages! {
 formatted_messages! {
     save_failed(error) => "保存配置失败：{error:#}", "Could not save settings: {error:#}";
     last_read(path, time) => "{path}\n自动核对本地状态 · 上次读取 {time}", "{path}\nLocal status checked automatically · Last read {time}";
-    upstream_counts(ahead, behind) => "待推送 {ahead} 个提交 · 待拉取 {behind} 个提交\n基于本地远程跟踪记录，不自动连接远程", "Ahead: {ahead} · Behind: {behind}\nBased on local tracking refs. Githly does not fetch automatically.";
     refresh_failed(error) => "自动刷新暂不可用，保留上次内容并稍后重试：{error}", "Automatic refresh failed. Showing the last snapshot until the next check. {error}";
-    worktree_retry(error) => "读取工作树列表失败，稍后自动重试：{error}", "Could not read worktrees. Githly will retry. {error}";
     cannot_read(path) => "无法读取 {path}", "Could not read {path}";
     git_path_missing(path) => "Git 程序路径不存在：{path}", "Git executable not found at {path}";
     conflicts(conflicts) => "{conflicts} 个冲突文件", "Conflicted files: {conflicts}";
     truncated_message(body) => "{body}\n\n[提交说明过长，仅显示前 64 KiB]", "{body}\n\n[Commit message truncated to 64 KiB]";
     source_unavailable(status) => "更新源暂不可用（HTTP {status}）", "Update source unavailable (HTTP {status})";
     download_http(status) => "下载失败（HTTP {status}）", "Download failed (HTTP {status})";
-    branch_group(name, count, state) => "{name}，{count} 个，{state}", "{name}, {count}, {state}";
     image_preview_failed(error) => "无法预览图片：{error:#}", "Could not preview image: {error:#}";
-    draw_image_failed(error) => "图片预览绘制失败：{error}", "Could not draw image preview: {error}";
     download_failed(error) => "下载失败：{error:#}", "Download failed: {error:#}";
     check_failed(error) => "检查更新失败：{error:#}", "Could not check for updates: {error:#}";
     view_update(version) => "查看新版 v{version}", "View update v{version}";
     install_failed(error) => "更新失败：{error:#}", "Update failed: {error:#}";
-    file_group(heading, count, state) => "{heading}，{count} 个文件，{state}", "{heading}, files: {count}, {state}";
     stash_tab(count) => "储藏  {count}", "Stash  {count}";
     changes_tab(count) => "更改  {count}", "Changes  {count}";
     history_scope(scope) => "历史 · {scope}", "History · {scope}";
-    tag_label(name) => "标签：{name}", "tag: {name}";
     shown_commits(count, status) => "显示 {count} 条提交{status}", "Commits shown: {count}{status}";
     history_retry(error) => "继续读取历史失败，稍后自动重试：{error}", "Could not load more history. Githly will retry. {error}";
     parent_comparison(hash, author, date, parent) => "{hash}   {author}   {date}   相对父提交 {parent}", "{hash}   {author}   {date}   Compared with parent {parent}";
@@ -288,8 +236,6 @@ formatted_messages! {
     history_failed(status) => "Git 历史读取失败（{status}）", "Could not read Git history ({status})";
     worktree_changes(count) => "{count} 项更改", "Changes: {count}";
     unreadable(error) => "不可读取：{error}", "Cannot read: {error}";
-    #[cfg(windows)]
-    connection_failed(error) => "网络连接失败：{error}", "Network connection failed: {error}";
     #[cfg(windows)]
     request_failed(error) => "网络请求失败：{error}", "Network request failed: {error}";
 }

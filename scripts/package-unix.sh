@@ -12,24 +12,25 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$out"
 binary=target/release/githly
+licenses=(assets/licenses/NSH-LICENSE-APACHE assets/licenses/LUCIDE-LICENSE)
 case "$platform:$(uname -sm)" in
     'linux-x64:Linux x86_64')
         name="Githly-$version-$platform.deb"
         root="$stage/package"
         install -Dm755 "$binary" "$root/usr/bin/githly"
         install -Dm644 assets/branding/githly-256.png "$root/usr/share/icons/hicolor/256x256/apps/githly.png"
-        install -Dm644 assets/linux/githly.desktop "$root/usr/share/applications/githly.desktop"
+        install -Dm644 assets/linux/githly.desktop "$root/usr/share/applications/com.hunlongyu.githly.desktop"
         mkdir -p "$root/DEBIAN" "$root/usr/share/doc/githly" "$stage/debian"
-        cp README.md README.zh-CN.md vendor/gpui-component/LICENSE-APACHE "$root/usr/share/doc/githly/"
+        cp README.md README.zh-CN.md "${licenses[@]}" "$root/usr/share/doc/githly/"
         touch "$stage/debian/control"
-        libraries=$(cd "$stage" && dpkg-shlibdeps -O -e"$root/usr/bin/githly")
+        libraries=$(cd "$stage" && dpkg-shlibdeps -O -xlibgtk-4-1 -e"$root/usr/bin/githly")
         cat > "$root/DEBIAN/control" <<EOF
 Package: githly
 Version: $version
 Architecture: amd64
 Maintainer: Hunlongyu <Hunlongyu@users.noreply.github.com>
-Depends: ${libraries#shlibs:Depends=}, git, xdg-utils, pkexec, libvulkan1, libxkbcommon-x11-0
-Recommends: mesa-vulkan-drivers, xdg-desktop-portal
+Depends: ${libraries#shlibs:Depends=}, libgtk-4-1 (>= 4.14), git, xdg-utils, pkexec
+Recommends: xdg-desktop-portal
 Description: Desktop Git repository browser
 EOF
         dpkg-deb --root-owner-group --build "$root" "$out/$name"
@@ -38,7 +39,7 @@ EOF
         name="Githly-$version-linux-x64.AppImage"
         appdir="$stage/Githly.AppDir"
         mkdir -p "$appdir/usr/share/doc/githly"
-        cp vendor/gpui-component/LICENSE-APACHE "$appdir/usr/share/doc/githly/"
+        cp "${licenses[@]}" "$appdir/usr/share/doc/githly/"
         cp assets/branding/githly-256.png "$stage/githly.png"
         curl --fail --location --retry 3 --output "$stage/linuxdeploy" \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
@@ -52,7 +53,8 @@ SUMS
         chmod +x "$stage/linuxdeploy"
         export APPIMAGE_EXTRACT_AND_RUN=1 LDAI_RUNTIME_FILE="$stage/runtime"
         export LDAI_OUTPUT="$out/$name" LDAI_VERSION="$version"
-        "$stage/linuxdeploy" --appdir "$appdir" --executable "$binary" \
+        # Use the host GTK stack together with its matching loaders, settings and themes.
+        "$stage/linuxdeploy" --appdir "$appdir" --executable "$binary" --exclude-library '*' \
             --desktop-file assets/linux/githly.desktop --icon-file "$stage/githly.png" --output appimage
         ;;
     'macos-arm64:Darwin arm64'|'macos-x64:Darwin x86_64')
@@ -71,7 +73,7 @@ SUMS
         done
         iconutil -c icns "$stage/Githly.iconset" -o "$app/Contents/Resources/Githly.icns"
         sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
-        cp README.md README.zh-CN.md vendor/gpui-component/LICENSE-APACHE "$app/Contents/Resources/"
+        cp README.md README.zh-CN.md "${licenses[@]}" "$app/Contents/Resources/"
         plutil -lint "$app/Contents/Info.plist"
         codesign --force --sign - "$app"
         codesign --verify --strict "$app"

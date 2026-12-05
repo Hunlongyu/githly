@@ -1,0 +1,46 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2005,5 +2005,17 @@
+     media_files: Arc<nsh_core::access::MediaFiles>,
+ }
+ 
++fn merged_ui_sets(ui_sets: &[nsh_core::element::Registry]) -> nsh_core::element::Registry {
++    #[cfg(feature = "js-core")]
++    let sets: Vec<_> = nsh_core::runtime::registries()
++        .iter()
++        .chain(ui_sets)
++        .cloned()
++        .collect();
++    #[cfg(feature = "js-core")]
++    let ui_sets = sets.as_slice();
++    nsh_core::element::Registry::merged(ui_sets)
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ impl Engine {
+@@ -2354,11 +2366,6 @@
+     pub fn extend_ui_sets(&mut self, ui_sets: &[nsh_core::element::Registry]) {
+-        let sets: Vec<_> = nsh_core::runtime::registries()
+-            .iter()
+-            .chain(ui_sets)
+-            .cloned()
+-            .collect();
+         self.driver
+             .state
+             .core
+-            .extend_components(nsh_core::element::Registry::merged(&sets));
++            .extend_components(merged_ui_sets(ui_sets));
+     }
+@@ -2575,11 +2582,4 @@
+         core.set_projected_state_mounting(sink.needs_projected_states());
+-        // The runtime's components (`nsh/mobile`'s `TabBar`) and the UI
+-        // sets the host serves.
+-        let sets: Vec<_> = nsh_core::runtime::registries()
+-            .iter()
+-            .chain(&config.ui_sets)
+-            .cloned()
+-            .collect();
+-        core.set_components(nsh_core::element::Registry::merged(&sets));
++        core.set_components(merged_ui_sets(&config.ui_sets));
+         // The JS calls Rust posts queue in one place, which the core
+         // releases in order with the ops (a post during a synchronous call)

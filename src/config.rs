@@ -52,7 +52,6 @@ pub struct Config {
     pub history_display: HistoryDisplay,
     pub file_panel_width: f32,
     pub detail_panel_height: f32,
-    pub updates: crate::update::Preferences,
 }
 
 // Keep ordinary paths as JSON strings for compatibility. Serde's native
@@ -151,7 +150,6 @@ impl Default for Config {
             history_display: HistoryDisplay::default(),
             file_panel_width: 292.,
             detail_panel_height: 310.,
-            updates: crate::update::Preferences::default(),
         }
     }
 }
@@ -167,6 +165,50 @@ impl Config {
 #[derive(Clone)]
 pub struct ConfigStore {
     pub path: PathBuf,
+}
+
+/// Serialize saves off the UI thread and flush the most recent settings on close.
+pub struct ConfigWriter {
+    sender: async_channel::Sender<Config>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConfigWriter {
+    pub fn start(
+        store: ConfigStore,
+        errors: async_channel::Sender<String>,
+    ) -> std::io::Result<Self> {
+        let (sender, pending) = async_channel::unbounded();
+        let thread = std::thread::Builder::new()
+            .name("settings-writer".into())
+            .spawn(move || {
+                while let Ok(mut latest) = pending.recv_blocking() {
+                    while let Ok(next) = pending.try_recv() {
+                        latest = next;
+                    }
+                    if let Err(error) = store.save(&latest) {
+                        let _ = errors.try_send(format!("{error:#}"));
+                    }
+                }
+            })?;
+        Ok(Self {
+            sender,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn save(&self, config: Config) {
+        let _ = self.sender.try_send(config);
+    }
+}
+
+impl Drop for ConfigWriter {
+    fn drop(&mut self) {
+        self.sender.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl ConfigStore {
@@ -273,6 +315,25 @@ impl ConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_settings_writer_flushes_the_last_resize() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore {
+            path: directory.path().join("config.json"),
+        };
+        let (send_errors, errors) = async_channel::unbounded();
+        let writer = ConfigWriter::start(store.clone(), send_errors).unwrap();
+        for width in 300..365 {
+            writer.save(Config {
+                file_panel_width: width as f32,
+                ..Config::default()
+            });
+        }
+        drop(writer);
+        assert!(errors.is_empty());
+        assert_eq!(store.load().unwrap().file_panel_width, 364.);
+    }
 
     #[test]
     fn portable_config_takes_precedence_for_reads_and_writes() {

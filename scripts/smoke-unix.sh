@@ -18,7 +18,7 @@ case "$platform" in
         fi
         export XDG_RUNTIME_DIR="$stage/runtime" XDG_CONFIG_HOME="$stage/config" XDG_DATA_HOME="$stage/data"
         mkdir -m 700 "$XDG_RUNTIME_DIR"
-        xvfb-run -a dbus-run-session -- bash -eu -c '
+        GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- bash -eu -c '
             "$1" "$2" &
             pid=$!
             trap "kill $pid 2>/dev/null || true" EXIT
@@ -39,12 +39,10 @@ case "$platform" in
         trap 'hdiutil detach -quiet "$stage/mount"; rm -rf -- "$stage"' EXIT
         ditto "$stage/mount/Githly.app" "$stage/Githly.app"
         codesign --verify --strict "$stage/Githly.app"
-        # Metal is not exposed on every virtual Mac. Test the window when it is available.
-        if swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 1 : 0)'; then
-            "$stage/Githly.app/Contents/MacOS/githly" "$stage/repo" &
-            pid=$!
-            trap 'kill "$pid" 2>/dev/null || true; hdiutil detach -quiet "$stage/mount"; rm -rf -- "$stage"' EXIT
-            swift - "$pid" <<'SWIFT'
+        "$stage/Githly.app/Contents/MacOS/githly" "$stage/repo" &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true; hdiutil detach -quiet "$stage/mount"; rm -rf -- "$stage"' EXIT
+        swift - "$pid" <<'SWIFT'
 import CoreGraphics
 import Foundation
 let pid = Int(CommandLine.arguments[1])!
@@ -55,9 +53,6 @@ for _ in 0..<60 {
 }
 exit(1)
 SWIFT
-        else
-            echo "::notice::No Metal device on this runner; verified the app bundle and ran headless UI tests."
-        fi
         ;;
     *) exit 1 ;;
 esac

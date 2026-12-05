@@ -155,7 +155,6 @@ impl Language {
 pub fn set_language(preference: Language) -> Locale {
     let locale = preference.resolve();
     *ACTIVE.write().unwrap() = locale;
-    gpui_kit::component::set_locale(locale.tag());
     locale
 }
 

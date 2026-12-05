@@ -46,18 +46,7 @@ pub(super) async fn patch(git: &Git, root: &Path, name: &Path) -> Result<String>
                 .into_iter()
                 .chain([operand.as_os_str()]),
             |status, bytes: &Vec<u8>| status.code() == Some(1) && bytes.starts_with(b"diff --git "),
-            |stdout| async move {
-                let mut bytes = Vec::new();
-                stdout
-                    .take(DIFF_LIMIT as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .await?;
-                anyhow::ensure!(
-                    bytes.len() <= DIFF_LIMIT,
-                    LocalizedText::new(Locale::diff_too_large)
-                );
-                Ok(bytes)
-            },
+            read_diff,
         )
         .await?;
     anyhow::ensure!(!bytes.contains(&0), LocalizedText::new(Locale::non_text));
@@ -76,7 +65,6 @@ pub(super) async fn patch(git: &Git, root: &Path, name: &Path) -> Result<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::component::diff::DiffFile;
 
     #[test]
     fn new_file_patches_apply_with_original_bytes_and_path() {
@@ -90,12 +78,13 @@ mod tests {
             std::fs::write(&path, text).unwrap();
             let output =
                 futures_lite::future::block_on(patch(&git, root, Path::new(name))).unwrap();
-            let files = DiffFile::parse(&output).unwrap();
-            assert_eq!(files.len(), 1);
-            assert_eq!(files[0].path().as_ref(), name);
-            assert_eq!(files[0].additions(), text.split_inclusive('\n').count());
             std::fs::remove_file(&path).unwrap();
             std::fs::write(root.join("test.patch"), &output).unwrap();
+            let numstat = command(&["apply", "--numstat", "-z", "--", "test.patch"]);
+            assert_eq!(
+                numstat,
+                format!("{}\t0\t{name}\0", text.split_inclusive('\n').count()).as_bytes()
+            );
             command(&["apply", "--whitespace=nowarn", "--", "test.patch"]);
             assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
         }
@@ -103,13 +92,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn control_characters_and_quotes_round_trip_through_git_and_the_viewer() {
+    fn control_characters_and_quotes_round_trip_through_git() {
         let (repo, git) = super::super::history_tests::fixture(0);
         let name = "quote\"\\\r\n\t name";
         std::fs::write(repo.path().join(name), b"x\n").unwrap();
         let output =
             futures_lite::future::block_on(patch(&git, repo.path(), Path::new(name))).unwrap();
-        assert_eq!(DiffFile::parse(&output).unwrap()[0].path().as_ref(), name);
+        std::fs::write(repo.path().join("test.patch"), output).unwrap();
+        assert_eq!(
+            super::super::history_tests::command(
+                &git,
+                repo.path(),
+                &["apply", "--numstat", "-z", "--", "test.patch"]
+            ),
+            format!("1\t0\t{name}\0").as_bytes()
+        );
     }
 
     #[test]
@@ -134,7 +131,6 @@ mod tests {
         std::fs::write(root.join(path), b"one\r\ntwo\r\n").unwrap();
         let patch = read().unwrap();
         assert!(patch.contains("+one\r\n+two\r\n"));
-        assert_eq!(DiffFile::parse(&patch).unwrap()[0].path().as_ref(), "-");
         std::fs::write(root.join("dash.patch"), patch).unwrap();
         std::fs::remove_file(root.join(path)).unwrap();
         super::super::history_tests::command(

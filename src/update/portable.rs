@@ -1,9 +1,9 @@
-use super::{Installer, MAX_INSTALLER, verify_reader};
+use super::{Available, copy_verified};
 use crate::i18n::{Locale, LocalizedText};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek},
+    io,
     path::{Path, PathBuf},
 };
 use winreg::{
@@ -30,52 +30,17 @@ pub(super) fn is_installed(exe: &Path) -> Result<bool> {
     }
 }
 
-/// Older versions left these directories behind when the running image could
-/// not be moved to the system temp directory. Never remove their contents:
-/// a failed rollback may have left the only copy of the old executable there.
-pub(super) fn clean_empty_staging_dirs(directory: &Path) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_str().is_some_and(|name| {
-            name.strip_prefix(".githly-update-").is_some_and(|suffix| {
-                suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            })
-        }) && entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
-            // remove_dir only succeeds for an empty directory.
-            let _ = fs::remove_dir(entry.path());
-        }
-    }
-}
-
-pub(super) fn apply(archive: &Path, package: &Installer) -> Result<PathBuf> {
+pub(super) fn apply(download: &Path, offer: &Available) -> Result<PathBuf> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let directory = exe
         .parent()
         .with_context(|| LocalizedText::new(Locale::invalid_installer_url))?;
-    let mut file = File::open(archive)?;
-    verify_reader(&mut file, package)?;
-    file.rewind()?;
-    let mut zip = zip::ZipArchive::new(file)?;
-    let entry = zip
-        .by_name("Githly.exe")
-        .with_context(|| LocalizedText::new(Locale::invalid_portable_zip))?;
-    let size = entry.size();
-    ensure!(
-        entry.is_file() && (1..=MAX_INSTALLER).contains(&size),
-        LocalizedText::new(Locale::invalid_portable_zip)
-    );
 
     // Use sibling files: Windows may keep the old image locked until exit.
     let mut output = tempfile::Builder::new()
         .prefix(".githly-update-")
         .tempfile_in(directory)?;
-    ensure!(
-        io::copy(&mut entry.take(size + 1), &mut output)? == size,
-        LocalizedText::new(Locale::invalid_portable_zip)
-    );
+    copy_verified(&mut File::open(download)?, output.as_file_mut(), offer)?;
     output.as_file().sync_all()?;
     let next = output.into_temp_path();
 
@@ -92,8 +57,102 @@ pub(super) fn apply(archive: &Path, package: &Installer) -> Result<PathBuf> {
         return Err(error.into());
     }
     // Windows can rename a running image, but only releases it after exit.
-    if let Err(error) = self_replace::self_delete_at(&old) {
-        tracing::warn!("Portable update cleanup: {error}");
-    }
+    let _ = self_replace::self_delete_at(&old);
     Ok(exe)
+}
+
+/// Inno can still have the downloaded executable mapped when it closes Githly.
+pub(super) fn clean_downloads(directory: &Path) {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(download_pid) else {
+            continue;
+        };
+        let ordinary_file = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        });
+        if ordinary_file && process_exited(pid) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn download_pid(name: &str) -> Option<u32> {
+    let (pid, random) = name
+        .strip_prefix("Githly-update-")?
+        .strip_suffix(".exe")?
+        .split_once('-')?;
+    if pid.starts_with('0')
+        || !pid.bytes().all(|b| b.is_ascii_digit())
+        || random.len() != 6
+        || !random.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+fn process_exited(pid: u32) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    // SAFETY: this requests only the right to wait; a non-null handle is ours.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if raw.is_null() {
+        return io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // A signaled process has exited. Timeouts, access errors and other failures keep the file.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+}
+
+#[cfg(test)]
+mod download_cleanup_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn cleans_only_regular_downloads_of_exited_processes() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let exited = child.id();
+        assert!(child.wait().unwrap().success());
+        let cache = tempfile::tempdir().unwrap();
+        let stale = cache
+            .path()
+            .join(format!("Githly-update-{exited}-a1B2c3.exe"));
+        fs::write(&stale, []).unwrap();
+        let others = [
+            format!("Githly-update-{}-a1B2c3.exe", std::process::id()),
+            format!("Githly-update-{exited}-a1B2c3.exe.bak"),
+            format!("Githly-update-{exited}-xyz.exe"),
+            format!("Githly-update-{exited}-a1B_c3.exe"),
+            format!("Githly-update-0{exited}-a1B2c3.exe"),
+            "Githly-update-a1B2c3.exe".into(),
+        ];
+        for name in &others {
+            fs::write(cache.path().join(name), []).unwrap();
+        }
+        let directory = cache
+            .path()
+            .join(format!("Githly-update-{exited}-AbCdEf.exe"));
+        fs::create_dir(&directory).unwrap();
+
+        clean_downloads(cache.path());
+
+        assert!(!stale.exists());
+        assert!(directory.is_dir());
+        assert!(others.iter().all(|name| cache.path().join(name).is_file()));
+    }
 }

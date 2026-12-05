@@ -7,4 +7,4 @@ Exec=githly %f
 Icon=githly
 Terminal=false
 Categories=Development;RevisionControl;
-StartupWMClass=githly
+StartupWMClass=com.hunlongyu.githly

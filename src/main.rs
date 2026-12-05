@@ -1,143 +1,119 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use crate::{app_assets::AppAssets, i18n::messages};
-
-mod app;
-mod app_assets;
 mod config;
 mod git;
 mod graph;
 mod i18n;
-mod motion;
+mod native;
 #[cfg(windows)]
 mod single_instance;
-mod theme;
 #[cfg(unix)]
 mod unix_instance;
 mod update;
 
-use config::ConfigStore;
-use gpui_kit::component::TitleBar;
-use gpui_kit::*;
+use nsh_core::element::desktop;
+use nsh_core::prelude::*;
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(windows)]
+use nsh_platform_windows as platform;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Mutex;
 
-fn main() -> anyhow::Result<()> {
-    let log_dir = directories::BaseDirs::new()
-        .ok_or_else(|| anyhow::anyhow!(messages().appdata_missing()))?
-        .data_local_dir()
-        .join("githly")
-        .join("logs");
-    std::fs::create_dir_all(&log_dir)?;
-    let (writer, _log_guard) =
-        tracing_appender::non_blocking(tracing_appender::rolling::daily(log_dir, "githly.log"));
-    tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(writer)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .init();
-    std::panic::set_hook(Box::new(|panic| {
-        tracing::error!("{panic}");
-    }));
-    let store = ConfigStore::for_app()?;
+const APP_ID: &str = "com.hunlongyu.githly";
+
+struct Startup {
+    store: config::ConfigStore,
+    config: config::Config,
+    error: Option<String>,
+    project: Option<PathBuf>,
+    #[cfg(windows)]
+    launches: single_instance::Launches,
+    #[cfg(unix)]
+    instance: unix_instance::Instance,
+}
+
+// The platform creates the Rust root on its engine thread.
+static STARTUP: Mutex<Option<Startup>> = Mutex::new(None);
+
+#[component]
+fn Githly() -> impl IntoElement {
+    desktop::on_last_window_closed(desktop::quit);
+    desktop::window()
+        .id("main")
+        .title("Githly")
+        .attributes(window_attributes())
+        .default_size(size(px(1280.), px(820.)))
+        .content(|| native::root(STARTUP.lock().unwrap().take().expect("main window startup")))
+}
+
+fn window_attributes() -> nsh_core::desktop::WindowAttributes {
+    let mut attributes = nsh_core::desktop::WindowAttributes::default();
+    attributes.min_size = Some(Some(size(px(900.), px(600.))));
+    #[cfg(windows)]
+    {
+        let mut bar = nsh_core::desktop::TitleBarOptions::default();
+        bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
+        bar.height = Some(px(native::TITLE_BAR_HEIGHT));
+        attributes.title_bar = Some(bar);
+    }
+    attributes
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    let project = std::env::args_os().nth(1).map(PathBuf::from);
+    #[cfg(windows)]
+    let Some(instance) = single_instance::claim_or_forward(project.as_deref())? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    #[cfg(unix)]
+    let Some(instance) = unix_instance::claim_or_forward(project.as_deref())? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let store = config::ConfigStore::for_app()?;
     let (config, error) = match store.load() {
         Ok(config) => (config, None),
-        Err(error) => (
-            Default::default(),
-            Some(i18n::LocalizedText::diagnostic(error)),
-        ),
+        Err(error) => (config::Config::default(), Some(format!("{error:#}"))),
     };
     i18n::set_language(config.language);
-    let initial_project = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    #[cfg(unix)]
-    let Some(instance) = unix_instance::claim_or_forward(initial_project.as_deref())
-        .inspect_err(|error| tracing::error!("{error:#}"))?
-    else {
-        return Ok(());
-    };
-    #[cfg(windows)]
-    let Some(_instance_guard) = single_instance::claim_or_forward(initial_project.as_deref())
-        .inspect_err(|error| tracing::error!("{error:#}"))?
-    else {
-        return Ok(());
-    };
-    application().with_assets(AppAssets).run(move |cx| {
-        init(cx);
-        motion::init(config.motion, cx);
-        cx.set_app_identity("com.hunlongyu.githly", "Githly");
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.bind_keys([
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-o"
-                } else {
-                    "ctrl-o"
-                },
-                app::OpenProject,
-                None,
-            ),
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-,"
-                } else {
-                    "ctrl-,"
-                },
-                app::OpenSettings,
-                None,
-            ),
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-f"
-                } else {
-                    "ctrl-f"
-                },
-                app::FocusHistory,
-                None,
-            ),
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-b"
-                } else {
-                    "ctrl-b"
-                },
-                app::ToggleBranches,
-                None,
-            ),
-        ]);
-        let mode = config.appearance.resolve(cx.window_appearance());
-        theme::apply(mode, None, cx);
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("githly".into()),
-                window_min_size: Some(size(px(900.), px(600.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Githly".into()),
-                    ..TitleBar::title_bar_options()
-                }),
-                ..TitleBar::window_options()
-            },
-            cx,
-            move |window, cx| {
-                let panel = cx.new(|cx| {
-                    app::GitPanel::new(store, config, error, initial_project, window, cx)
-                });
-                #[cfg(windows)]
-                single_instance::listen(window, panel.downgrade(), cx)
-                    .unwrap_or_else(|error| panic!("{}: {error:#}", messages().register_launch()));
-                #[cfg(unix)]
-                instance.listen(window, panel.downgrade(), cx);
-                panel
-            },
-        )
-        .unwrap_or_else(|error| panic!("{}: {error:#}", messages().create_window()));
-        cx.activate(true);
+    let appearance = native::appearance(config.appearance);
+    *STARTUP.lock().unwrap() = Some(Startup {
+        store,
+        config,
+        error,
+        project,
+        #[cfg(windows)]
+        launches: instance.launches(),
+        #[cfg(unix)]
+        instance,
     });
-    Ok(())
+    let mut launch = nsh_core::desktop::MainWindowOptions::default();
+    launch.attributes = window_attributes();
+    launch.default_size = Some(size(px(1280.), px(820.)));
+    let root = platform::Root::of::<Githly>()
+        .app_id(APP_ID)
+        .main_window(launch)
+        .tokens(
+            nsh_base::tokens_of(Some(include_str!("native/theme.json")))
+                .map_err(anyhow::Error::msg)?,
+        );
+    // Rust constructs controls by type. Only theme tokens need a registry.
+    // The Windows release script also removes the host's unused fallback registry.
+    #[cfg(windows)]
+    platform::set_ui_sets(vec![nsh_base::registry_of([])]);
+    let exit = platform::run_app(
+        platform::AppSource::Rust(root),
+        platform::AppOptions {
+            title: "Githly".into(),
+            app_id: APP_ID.into(),
+            appearance,
+            ..Default::default()
+        },
+    );
+    #[cfg(target_os = "linux")]
+    let exit = ExitCode::from(exit);
+    Ok(exit)
 }

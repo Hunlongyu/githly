@@ -1,26 +1,23 @@
-//! Release metadata and bounded downloads. All entry points run on a worker.
+//! NSH handles release selection and streaming verification. The platform installer
+//! applies the verified asset to the appropriate Githly distribution.
 use crate::i18n::{Locale, LocalizedText};
 use anyhow::{Context, Result, ensure};
-use semver::Version;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::sync::Arc;
+pub use nsh_updater::Available;
+use nsh_updater::{Config, Download};
 use std::{
     fs::File,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-mod github;
+#[cfg(target_os = "linux")]
+mod appimage;
 #[cfg(windows)]
 mod http;
 #[cfg(unix)]
 #[path = "update/unix_http.rs"]
 mod http;
-use http::Http;
-#[cfg(target_os = "linux")]
-mod appimage;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -29,23 +26,11 @@ mod portable;
 mod tests;
 
 const RELEASES: &str = "https://github.com/Hunlongyu/githly/releases";
-const API: &str = "https://api.github.com/repos/Hunlongyu/githly/releases/latest";
 const MAX_INSTALLER: u64 = 256 * 1024 * 1024;
-
-fn platform_id() -> String {
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        other => other,
-    };
-    format!("{}-{arch}", std::env::consts::OS)
-}
-
-// Public release-file proxies. Only GitHub supplies the expected asset digest.
 const MIRRORS: &[&str] = &["https://gh-proxy.org/", "https://ghfast.top/"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Distribution {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Distribution {
     Native,
     #[cfg(any(windows, target_os = "linux"))]
     Portable,
@@ -64,28 +49,28 @@ impl Distribution {
         Ok(Self::Native)
     }
 
-    fn manifest_name(self) -> String {
+    fn platform_key(self) -> String {
+        let platform = nsh_updater::platform();
         #[cfg(windows)]
-        if self == Self::Portable {
-            return format!("update-{}-portable.json", platform_id());
+        if self == Self::Native {
+            return format!("{platform}-inno");
         }
         #[cfg(target_os = "linux")]
         if self == Self::Portable {
-            return format!("update-{}-appimage.json", platform_id());
+            return format!("{platform}-appimage");
         }
-
-        // Keep the manifest URL used by already-installed Windows x64 clients.
-        if cfg!(all(windows, target_arch = "x86_64")) {
-            "update.json".into()
-        } else {
-            format!("update-{}.json", platform_id())
-        }
+        platform
     }
 
-    fn package_name(self, version: &Version) -> String {
+    fn asset_url(self, version: &str) -> String {
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
         #[cfg(windows)]
         let suffix = if self == Self::Portable {
-            ".zip"
+            ".exe"
         } else {
             "-setup.exe"
         };
@@ -97,234 +82,145 @@ impl Distribution {
         };
         #[cfg(target_os = "macos")]
         let suffix = ".dmg";
-        format!("Githly-{version}-{}{suffix}", platform_id())
+        let os = std::env::consts::OS;
+        format!("{RELEASES}/download/v{version}/Githly-{version}-{os}-{arch}{suffix}")
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Preferences {
-    pub api_retry_after: u64,
+trait Fetch {
+    fn get(&self, address: &str, output: &mut dyn Write, limit: u64) -> Result<u32>;
 }
 
-pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+pub fn check() -> Result<Option<Available>> {
+    #[cfg(windows)]
+    {
+        static CLEANUP: std::sync::Once = std::sync::Once::new();
+        CLEANUP.call_once(|| {
+            if let Ok(directory) = download_directory() {
+                portable::clean_downloads(&directory);
+            }
+        });
+    }
+    check_with(&http::Http, Distribution::current()?)
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-pub struct Installer {
-    pub url: String,
-    pub sha256: String,
-    pub size: u64,
-}
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-pub struct Manifest {
-    pub version: String,
-    pub notes_url: String,
-    #[serde(default)]
-    pub notes: String,
-    pub installer: Installer,
-}
-#[derive(Clone, Debug)]
-pub struct Available {
-    pub manifest: Manifest,
-    pub distribution: Distribution,
+fn check_with(fetch: &impl Fetch, distribution: Distribution) -> Result<Option<Available>> {
+    let mut config = Config::default();
+    config.id = crate::APP_ID.into();
+    config.version = env!("CARGO_PKG_VERSION").into();
+    config.github = Some("Hunlongyu/githly".into());
+    config.validate()?;
+
+    let mut manifest = Vec::new();
+    let status = fetch.get(&config.manifest_url(), &mut manifest, 1024 * 1024)?;
+    ensure!(
+        status != 404,
+        LocalizedText::new(Locale::missing_update_manifest)
+    );
+    ensure!(
+        status == 200,
+        LocalizedText::new(|l| l.source_unavailable(status))
+    );
+    let offer = config.check(&manifest, None, &distribution.platform_key())?;
+    if let Some(offer) = &offer {
+        validate(offer, distribution)?;
+    }
+    Ok(offer)
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Response {
-    pub status: u32,
-    pub retry_after: Option<u64>,
-    pub rate_reset: Option<u64>,
-}
-pub(super) trait Fetch {
-    fn get(&self, url: &str, output: &mut dyn Write, limit: u64) -> Result<Response>;
-}
-
-fn metadata(fetch: &impl Fetch, address: &str) -> Result<(Response, Vec<u8>)> {
-    let mut bytes = Vec::new();
-    let response = fetch.get(address, &mut bytes, 1024 * 1024)?;
-    Ok((response, bytes))
-}
-
-fn valid_sha256(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn validate(manifest: &Manifest, distribution: Distribution) -> Result<Version> {
-    let version = Version::parse(&manifest.version)
-        .with_context(|| LocalizedText::new(Locale::invalid_version))?;
+fn validate(offer: &Available, distribution: Distribution) -> Result<(&str, u64)> {
+    let version = semver::Version::parse(&offer.version)?;
     ensure!(
         version.pre.is_empty() && version.build.is_empty(),
         LocalizedText::new(Locale::stable_only)
     );
     ensure!(
-        manifest.notes_url == format!("{RELEASES}/tag/v{version}"),
-        LocalizedText::new(Locale::invalid_notes)
-    );
-    ensure!(
-        manifest.installer.url
-            == format!(
-                "{RELEASES}/download/v{version}/{}",
-                distribution.package_name(&version)
-            ),
+        offer.url == distribution.asset_url(&offer.version),
         LocalizedText::new(Locale::invalid_installer_url)
     );
-    ensure!(
-        valid_sha256(&manifest.installer.sha256),
-        LocalizedText::new(Locale::invalid_checksum)
-    );
-    ensure!(
-        (1..=MAX_INSTALLER).contains(&manifest.installer.size),
-        LocalizedText::new(Locale::installer_too_large)
-    );
-    Ok(version)
+    integrity(offer)
 }
 
-pub fn check(preferences: &mut Preferences) -> Result<Option<Available>> {
-    let distribution = Distribution::current()?;
-    #[cfg(windows)]
-    if distribution == Distribution::Portable
-        && let Ok(exe) = std::env::current_exe()
-        && let Some(directory) = exe.parent()
-    {
-        portable::clean_empty_staging_dirs(directory);
-    }
-    check_with(
-        Arc::new(Http),
-        preferences,
-        self_update::cargo_crate_version!(),
-        now(),
-        distribution,
-    )
+fn integrity(offer: &Available) -> Result<(&str, u64)> {
+    let hash = offer
+        .sha256
+        .as_deref()
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .with_context(|| LocalizedText::new(Locale::invalid_checksum))?;
+    let size = offer
+        .size
+        .filter(|size| (1..=MAX_INSTALLER).contains(size))
+        .with_context(|| LocalizedText::new(Locale::installer_too_large))?;
+    Ok((hash, size))
 }
 
-fn check_with(
-    fetch: Arc<impl Fetch + Send + Sync + 'static>,
-    preferences: &mut Preferences,
-    current: &str,
-    time: u64,
-    distribution: Distribution,
-) -> Result<Option<Available>> {
-    let mut expected = None;
-    let mut notes = String::new();
-    if time >= preferences.api_retry_after {
-        match github::latest(fetch.clone(), distribution, current)? {
-            github::Latest::Current => return Ok(None),
-            github::Latest::Available(manifest) => {
-                validate(&manifest, distribution)?;
-                return Ok(Some(Available {
-                    manifest,
-                    distribution,
-                }));
-            }
-            github::Latest::NeedsManifest(release) => {
-                expected = Some(Version::parse(release.version())?);
-                notes = release.body().unwrap_or_default().to_owned();
-            }
-            github::Latest::Unavailable(response) => {
-                if matches!(response.status, 403 | 429) {
-                    preferences.api_retry_after = response
-                        .rate_reset
-                        .unwrap_or(0)
-                        .max(time.saturating_add(response.retry_after.unwrap_or(3600)))
-                        .max(time.saturating_add(60));
-                }
-            }
+struct VerifiedWriter<'a> {
+    destination: &'a mut dyn Write,
+    check: Download,
+    received: Option<&'a AtomicU64>,
+}
+
+impl Write for VerifiedWriter<'_> {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        let total = self.check.update(chunk).map_err(io::Error::other)?;
+        self.destination.write_all(chunk)?;
+        if let Some(received) = self.received {
+            received.store(total, Ordering::Relaxed);
         }
+        Ok(chunk.len())
     }
 
-    let name = distribution.manifest_name();
-    let url = expected.as_ref().map_or_else(
-        || format!("{RELEASES}/latest/download/{name}"),
-        |v| format!("{RELEASES}/download/v{v}/{name}"),
-    );
-    let (response, bytes) = metadata(fetch.as_ref(), &url)?;
-    ensure!(
-        response.status == 200,
-        LocalizedText::new(|l| l.source_unavailable(response.status))
-    );
-    let mut manifest: Manifest = serde_json::from_slice(&bytes)
-        .with_context(|| LocalizedText::new(Locale::invalid_manifest))?;
-    let version = validate(&manifest, distribution)?;
-    ensure!(
-        expected.is_none_or(|expected| expected == version),
-        LocalizedText::new(Locale::invalid_manifest)
-    );
-    if !notes.is_empty() {
-        manifest.notes = notes;
+    fn flush(&mut self) -> io::Result<()> {
+        self.destination.flush()
     }
-    Ok(
-        self_update::version::bump_is_greater(current, &manifest.version)?.then_some(Available {
-            manifest,
-            distribution,
-        }),
-    )
 }
 
-pub fn download(available: &Available, received: &AtomicU64) -> Result<PathBuf> {
-    let directory = directories::BaseDirs::new()
+fn download_directory() -> Result<PathBuf> {
+    Ok(directories::BaseDirs::new()
         .with_context(|| LocalizedText::new(Locale::update_cache_dir))?
         .cache_dir()
         .join("githly")
-        .join("updates");
+        .join("updates"))
+}
+
+pub fn download(available: &Available, received: &AtomicU64) -> Result<tempfile::TempPath> {
+    let directory = download_directory()?;
     std::fs::create_dir_all(&directory)?;
-    download_with(&Http, available, &directory, received)
-}
-
-struct DownloadWriter<'a> {
-    file: File,
-    received: &'a AtomicU64,
-}
-
-impl Write for DownloadWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let count = self.file.write(bytes)?;
-        self.received.fetch_add(count as u64, Ordering::Relaxed);
-        Ok(count)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
+    download_with(&http::Http, available, &directory, received)
 }
 
 fn download_with(
     fetch: &impl Fetch,
-    available: &Available,
+    offer: &Available,
     directory: &Path,
     received: &AtomicU64,
-) -> Result<PathBuf> {
-    validate(&available.manifest, available.distribution)?;
-    let direct = &available.manifest.installer.url;
-    let extension = Path::new(&available.manifest.installer.url)
+) -> Result<tempfile::TempPath> {
+    let (hash, size) = validate(offer, Distribution::current()?)?;
+    let extension = Path::new(&offer.url)
         .extension()
-        .expect("validated package URL has an extension");
-    let destination = directory.join("Githly-update").with_extension(extension);
+        .and_then(|e| e.to_str())
+        .expect("validated release asset extension");
     let mut error = anyhow::anyhow!(LocalizedText::new(Locale::installer_failed));
     for prefix in std::iter::once(&"").chain(MIRRORS) {
-        let url = format!("{prefix}{direct}");
         received.store(0, Ordering::Relaxed);
         let result = (|| {
-            // Separate retries and concurrent downloads never share an active writer.
-            let (file, partial) = tempfile::NamedTempFile::new_in(directory)?.into_parts();
-            let mut writer = DownloadWriter { file, received };
-            let response = fetch.get(&url, &mut writer, available.manifest.installer.size)?;
+            let mut file = tempfile::Builder::new()
+                .prefix(&format!("Githly-update-{}-", std::process::id()))
+                .suffix(&format!(".{extension}"))
+                .tempfile_in(directory)?;
+            let mut writer = VerifiedWriter {
+                destination: file.as_file_mut(),
+                check: Download::new(hash, Some(size)),
+                received: Some(received),
+            };
+            let status = fetch.get(&format!("{prefix}{}", offer.url), &mut writer, size)?;
             ensure!(
-                response.status == 200,
-                LocalizedText::new(|l| l.download_http(response.status))
+                status == 200,
+                LocalizedText::new(|l| l.download_http(status))
             );
-            writer.file.sync_all()?;
-            drop(writer);
-            verify_file(&partial, &available.manifest.installer)?;
-            self_update::Move::from_source(&partial)
-                .to_dest(&destination)
-                .with_context(|| LocalizedText::new(Locale::installer_in_use))?;
-            Ok(destination.clone())
+            writer.check.finish()?;
+            file.as_file().sync_all()?;
+            Ok(file.into_temp_path())
         })();
         match result {
             Ok(path) => return Ok(path),
@@ -334,34 +230,16 @@ fn download_with(
     Err(error)
 }
 
-pub fn verify_file(path: &Path, installer: &Installer) -> Result<()> {
-    verify_reader(&mut File::open(path)?, installer)
-}
-
-fn verify_reader(file: &mut File, installer: &Installer) -> Result<()> {
-    use std::io::Read;
-    ensure!(
-        file.metadata()?.len() == installer.size,
-        LocalizedText::new(Locale::installer_incomplete)
-    );
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    let actual: String = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    ensure!(
-        actual.eq_ignore_ascii_case(&installer.sha256),
-        LocalizedText::new(Locale::checksum_failed)
-    );
+// Check the actual bytes being installed again, including during single-file staging.
+fn copy_verified(source: &mut File, destination: &mut dyn Write, offer: &Available) -> Result<()> {
+    let (hash, size) = integrity(offer)?;
+    let mut writer = VerifiedWriter {
+        destination,
+        check: Download::new(hash, Some(size)),
+        received: None,
+    };
+    io::copy(source, &mut writer)?;
+    writer.check.finish()?;
     Ok(())
 }
 
@@ -373,23 +251,27 @@ pub enum InstallOutcome {
 
 pub fn install(path: &Path, available: &Available) -> Result<InstallOutcome> {
     let distribution = Distribution::current()?;
-    ensure!(
-        distribution == available.distribution,
-        LocalizedText::new(Locale::invalid_installer_url)
-    );
-    validate(&available.manifest, distribution)?;
+    validate(available, distribution)?;
     #[cfg(windows)]
     if distribution == Distribution::Portable {
-        return portable::apply(path, &available.manifest.installer).map(InstallOutcome::Restart);
+        return portable::apply(path, available).map(InstallOutcome::Restart);
     }
     #[cfg(target_os = "linux")]
     if distribution == Distribution::Portable {
         let image = appimage::current_path()?
             .with_context(|| LocalizedText::new(Locale::invalid_installer_url))?;
-        appimage::replace(&image, path, &available.manifest.installer)?;
+        appimage::replace(&image, path, available)?;
         return Ok(InstallOutcome::Restart(image));
     }
-    verify_file(path, &available.manifest.installer)?;
+    #[cfg(windows)]
+    let mut source = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold the verified installer against writes/renames until CreateProcess opens it.
+        File::options().read(true).share_mode(1).open(path)?
+    };
+    #[cfg(unix)]
+    let mut source = File::open(path)?;
+    copy_verified(&mut source, &mut io::sink(), available)?;
     #[cfg(target_os = "linux")]
     {
         // Wait for the package transaction, including the desktop authorization
@@ -411,15 +293,15 @@ pub fn install(path: &Path, available: &Available) -> Result<InstallOutcome> {
         ensure!(
             installed.status.success()
                 && installed.stdout
-                    == format!("install ok installed {}", available.manifest.version).as_bytes(),
+                    == format!("install ok installed {}", available.version).as_bytes(),
             "dpkg did not confirm installation of Githly {}",
-            available.manifest.version
+            available.version
         );
         Ok(InstallOutcome::Restart("/usr/bin/githly".into()))
     }
     #[cfg(target_os = "macos")]
     {
-        macos::install(path, &available.manifest.version).map(InstallOutcome::Restart)
+        macos::install(path, &available.version).map(InstallOutcome::Restart)
     }
     #[cfg(windows)]
     {

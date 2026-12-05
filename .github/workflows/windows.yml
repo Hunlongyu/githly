@@ -26,35 +26,46 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned Rust toolchain
-        run: |
-          rustup show
-          rustup component add rustfmt clippy
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
       - name: Tests
-        run: cargo test --locked --features ui-tests -- --test-threads=1
+        run: ./scripts/build-windows.ps1 -Mode Test
       - name: Clippy
-        run: cargo clippy --locked --all-targets --features ui-tests -- -D warnings
+        run: |
+          $config = @(./scripts/build-windows.ps1 -Mode Prepare)
+          cargo @config clippy --locked --all-targets -- -D warnings
       - name: Release build
-        run: cargo build --release --locked
+        run: ./scripts/build-windows.ps1
+      - name: Verify standalone runtime
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'MSVC dumpbin was not found.' }
+          $imports = & $dumpbin /NOLOGO /DEPENDENTS target/x86_64-pc-windows-msvc/release/githly.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Release executable.' }
+          if ($imports -match '^\s*(?:VCRUNTIME|MSVCP|CONCRT|VCOMP|UCRTBASE|api-ms-win-crt-)[\w.-]*\.dll\s*$') { throw 'The Release executable imports a dynamic C/C++ runtime.' }
+          $binary = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path 'target/x86_64-pc-windows-msvc/release/githly.exe')))
+          foreach ($binding in @('nsh_base::accordion::AccordionItem', 'nsh_core::runtime::websocket::WebSocket')) {
+            if ($binary.Contains($binding, [StringComparison]::Ordinal)) { throw "Unexpected NSH registry entry in the Release executable: $binding" }
+          }
       - name: Install Inno Setup
+        if: startsWith(github.ref, 'refs/tags/')
         run: ./scripts/install-inno.ps1
       - name: Package
         env:
           RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-        run: ./scripts/package.ps1 -Tag $env:RELEASE_TAG
+        run: ./scripts/package.ps1 -Executable target/x86_64-pc-windows-msvc/release/githly.exe -Tag $env:RELEASE_TAG -Repository $env:GITHUB_REPOSITORY -SkipInstaller:(-not $env:RELEASE_TAG)
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: dist/release/*
           if-no-files-found: error
           retention-days: 14
-  unix-packages:
-    if: startsWith(github.ref, 'refs/tags/')
-    uses: ./.github/workflows/desktop.yml
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, unix-packages]
+    needs: build
     runs-on: windows-2025
     permissions:
       contents: write
@@ -64,8 +75,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          name: windows-x64
           path: release
-          merge-multiple: true
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -79,43 +90,25 @@ jobs:
           if ($notes.Count -ne 1) { throw "Expected one changelog entry for $env:RELEASE_TAG." }
           $body = ($notes[0] -split '\n', 2)[1].Trim()
           $version = $env:RELEASE_TAG.Substring(1)
-          $downloads = [ordered]@{
-            'Windows 10/11' = @(
-              @{ file = 'windows-x64-setup.exe'; manifest = 'update.json'; alt = 'Setup x64'; badge = 'Setup-x64-2d7d9a?style=plastic' }
-              @{ file = 'windows-x64.zip'; manifest = 'update-windows-x64-portable.json'; alt = 'Portable x64'; badge = 'Portable-x64-67b7d1?style=plastic' }
-            )
-            'macOS' = @(
-              @{ file = 'macos-arm64.dmg'; manifest = 'update-macos-arm64.json'; alt = 'DMG Apple Silicon'; badge = 'DMG-Apple_Silicon-000000?style=plastic&logo=apple&logoColor=white' }
-              @{ file = 'macos-x64.dmg'; manifest = 'update-macos-x64.json'; alt = 'DMG Intel X64'; badge = 'DMG-Intel_X64-009ec4?style=plastic&logo=apple&logoColor=white' }
-            )
-            'Linux' = @(
-              @{ file = 'linux-x64.AppImage'; manifest = 'update-linux-x64-appimage.json'; alt = 'AppImage x64'; badge = 'AppImage-x64-e75026?style=plastic&logo=linux&logoColor=white' }
-              @{ file = 'linux-x64.deb'; manifest = 'update-linux-x64.json'; alt = 'DebPackage x64'; badge = 'DebPackage-x64-f29762?style=plastic&logo=debian&logoColor=white' }
-            )
-          }
           $url = "https://github.com/$env:GH_REPO/releases/download/$env:RELEASE_TAG"
-          $badges = 'https://img.shields.io/badge'
-          $table = @(
-            '## 下载'
-            ''
-            '| 系统 | 下载 |'
-            '| --- | --- |'
-            foreach ($os in $downloads.Keys) {
-              $buttons = foreach ($item in $downloads[$os]) {
-                $package = Get-Item -LiteralPath "release/Githly-$version-$($item.file)"
-                $manifest = Get-Content -LiteralPath "release/$($item.manifest)" -Raw -Encoding utf8 | ConvertFrom-Json
-                $assetUrl = "$url/$($package.Name)"
-                if ($manifest.version -ne $version -or $manifest.installer.url -ne $assetUrl -or $manifest.installer.size -ne $package.Length -or $manifest.installer.sha256 -ne (Get-FileHash -LiteralPath $package.FullName).Hash) { throw "Invalid $($item.manifest)" }
-                "[![$($item.alt)]($badges/$($item.badge))]($assetUrl)"
-              }
-              "| $os | $($buttons -join '<br>') |"
+          $feed = Get-Content -LiteralPath release/latest.json -Raw | ConvertFrom-Json
+          if ($feed.id -ne 'com.hunlongyu.githly' -or $feed.version -ne $version) { throw 'Invalid latest.json' }
+          function Confirm-Asset($entry, [string]$suffix) {
+            $file = Get-Item -LiteralPath "release/Githly-$version-windows-x64$suffix"
+            if ($entry.url -ne "$url/$($file.Name)" -or $entry.size -ne $file.Length -or $entry.sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+              throw "Invalid update entry for $($file.Name)"
             }
-          )
-          ((@($body, '') + $table) -join "`n") | Set-Content -LiteralPath release-notes.md -Encoding utf8NoBOM
-          $sums = Get-ChildItem -LiteralPath release -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.Name
           }
-          $sums | Set-Content -LiteralPath release/SHA256SUMS.txt -Encoding utf8NoBOM
+          Confirm-Asset $feed.platforms.'windows-x86_64' '.exe'
+          Confirm-Asset $feed.platforms.'windows-x86_64-inno' '-setup.exe'
+          foreach ($item in @(@{ name = 'update.json'; suffix = '-setup.exe' }, @{ name = 'update-windows-x64-portable.json'; suffix = '.zip' })) {
+            $manifest = Get-Content -LiteralPath "release/$($item.name)" -Raw | ConvertFrom-Json
+            if ($manifest.version -ne $version) { throw "Invalid $($item.name)" }
+            Confirm-Asset $manifest.installer $item.suffix
+          }
+          $base = "$url/Githly-$version-windows-x64"
+          $downloads = "[单文件 EXE]($base.exe) · [安装包]($base-setup.exe) · [便携 ZIP]($base.zip)"
+          @($body, '', '## Windows x64', '', $downloads) | Set-Content -LiteralPath release-notes.md -Encoding utf8NoBOM
           $artifacts = Get-ChildItem -LiteralPath release -File | ForEach-Object FullName
           gh release create $env:RELEASE_TAG @artifacts --repo $env:GH_REPO --verify-tag --title "Githly $env:RELEASE_TAG" --notes-file release-notes.md --latest
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed.' }

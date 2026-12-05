@@ -1,5 +1,36 @@
 use super::*;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+impl Repository {
+    /// Porcelain omits working-file contents. Include their size and write time
+    /// so a second edit to an already modified file invalidates its line counts.
+    pub fn statistics_stamp(&self) -> Option<u64> {
+        if self.changes.len() > 512 {
+            return None;
+        }
+        let mut stamp = DefaultHasher::new();
+        self.changes_digest.hash(&mut stamp);
+        self.head.hash(&mut stamp);
+        for file in self
+            .changes
+            .iter()
+            .filter(|file| !file.status.ends_with(' '))
+        {
+            let path = self.root.join(file.path.to_path().ok()?);
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    Some((meta.len(), meta.modified().ok()?)).hash(&mut stamp);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    Option::<(u64, std::time::SystemTime)>::None.hash(&mut stamp);
+                }
+                Err(_) => return None,
+            }
+        }
+        Some(stamp.finish())
+    }
+}
 
 #[derive(Default, PartialEq, Eq)]
 pub struct LineStatistics {
@@ -128,4 +159,45 @@ fn untracked_lines(path: &Path, budget: &mut u64) -> Option<u64> {
         return None;
     }
     Some(std::str::from_utf8(&bytes).ok()?.lines().count() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::git::history_tests::fixture;
+
+    #[test]
+    fn line_counts_detect_edits_when_git_status_is_unchanged() {
+        let (dir, git) = fixture(1);
+        futures_lite::future::block_on(async {
+            let path = dir.path().join("new.txt");
+            std::fs::write(&path, "one\n").unwrap();
+            let repo = git.open(dir.path(), 10).await.unwrap();
+            let stamp = repo.statistics_stamp().unwrap();
+            assert_eq!(repo.statistics_stamp(), Some(stamp));
+            std::fs::write(&path, "one\ntwo\n").unwrap();
+            assert!(git.refresh(&repo, true, false, 10).await.unwrap().is_none());
+            let edited_stamp = repo.statistics_stamp().unwrap();
+            assert_ne!(edited_stamp, stamp);
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            std::fs::write(&path, "1234567\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_eq!(repo.statistics_stamp(), Some(edited_stamp));
+            let recounted = git
+                .line_statistics(
+                    dir.path(),
+                    super::DiffTarget::WorkingTree {
+                        head: repo.head.as_deref(),
+                    },
+                    &repo.changes,
+                )
+                .await
+                .unwrap();
+            assert_eq!(recounted.added, 1);
+        });
+    }
 }

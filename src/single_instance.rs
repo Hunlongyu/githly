@@ -1,9 +1,6 @@
-use crate::app::GitPanel;
 use crate::i18n::messages;
-use anyhow::{Context as _, Result, bail, ensure};
-use async_channel::Sender;
-use gpui_kit::{App, WeakEntity, Window};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use anyhow::{Context as _, Result, ensure};
+use async_channel::{Receiver, Sender};
 use std::{
     ffi::OsString,
     io,
@@ -13,14 +10,25 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
-        System::{DataExchange::COPYDATASTRUCT, Threading::CreateMutexW},
+        Foundation::{
+            ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, LRESULT,
+            WAIT_OBJECT_0, WPARAM,
+        },
+        System::{
+            DataExchange::COPYDATASTRUCT,
+            Threading::{
+                CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE,
+                WaitForSingleObject,
+            },
+        },
         UI::{
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
     },
@@ -32,7 +40,154 @@ const WINDOW_MARKER: PCWSTR = w!("Hunlongyu.Githly.LaunchWindow");
 const LAUNCH: usize = 0x47495448;
 const MAX_PATH_UNITS: usize = 32767;
 
-pub fn claim_or_forward(project: Option<&Path>) -> Result<Option<OwnedHandle>> {
+// HWNDs of windows declared in NSH are private to its platform thread.
+// Publish a hidden, top-level IPC endpoint so previously released Githly
+// executables can still discover it with EnumWindows and exchange WM_COPYDATA.
+struct Relay {
+    window: usize,
+    thread_id: u32,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Relay {
+    fn start(sender: Sender<Launch>) -> io::Result<Self> {
+        let (ready, started) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("launch-listener".into())
+            .spawn(move || {
+                // STATIC is a predefined Win32 class. No WS_VISIBLE, no taskbar
+                // presence, and no relationship to NSH's actual application window.
+                let window = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        w!("STATIC"),
+                        ptr::null(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null(),
+                    )
+                };
+                if window.is_null() {
+                    let _ = ready.send(Err(io::Error::last_os_error()));
+                    return;
+                }
+                // The thread owns sender until after DestroyWindow; the subclass
+                // only borrows it on this thread during SendMessage/DispatchMessage.
+                let data = &sender as *const Sender<Launch> as usize;
+                if unsafe { SetWindowSubclass(window, Some(receive), LAUNCH, data) } == 0 {
+                    let error = io::Error::last_os_error();
+                    unsafe { DestroyWindow(window) };
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+                if ready
+                    .send(Ok((window as usize, unsafe { GetCurrentThreadId() })))
+                    .is_ok()
+                {
+                    let mut message = MSG::default();
+                    while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
+                        unsafe { DispatchMessageW(&message) };
+                    }
+                }
+                unsafe { DestroyWindow(window) };
+            })?;
+        let (window, thread_id) = started.recv().map_err(io::Error::other)??;
+        Ok(Self {
+            window,
+            thread_id,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        // Destroy the endpoint on the thread that created it before the
+        // named mutex is released and a different instance can claim it.
+        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Launch {
+    project: Option<PathBuf>,
+    accepted: mpsc::Sender<()>,
+}
+
+pub struct Launches(Receiver<Launch>);
+
+impl Launches {
+    pub fn listen(self, open: impl Fn(Option<PathBuf>) + 'static) {
+        nsh_core::prelude::spawn(async move {
+            while let Ok(launch) = self.0.recv().await {
+                // An expired request must not load a repository later.
+                if launch.accepted.send(()).is_ok() {
+                    open(launch.project);
+                }
+            }
+        });
+    }
+}
+
+pub struct Instance {
+    requests: Receiver<Launch>,
+    _relay: Relay,
+    _lock: OwnedHandle,
+}
+
+impl Instance {
+    fn start(lock: OwnedHandle) -> Result<Self> {
+        let (sender, requests) = async_channel::bounded(32);
+        let relay = Relay::start(sender)?;
+        let window = relay.window as HWND;
+        if unsafe { SetPropW(window, WINDOW_MARKER, window) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Self {
+            requests,
+            _relay: relay,
+            _lock: lock,
+        })
+    }
+
+    pub fn launches(&self) -> Launches {
+        Launches(self.requests.clone())
+    }
+}
+
+// NSH normally waits inside run_app, which is after our instance check.
+// A portable update starts the replacement with this same environment flag.
+fn wait_for_restart() -> Result<()> {
+    let Some(pid) = nsh_core::restart::wait_for_pid() else {
+        return Ok(());
+    };
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if raw.is_null() {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            return Ok(()); // the previous process has already exited
+        }
+        return Err(error.into());
+    }
+    let _process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let timeout = nsh_core::restart::WAIT_LIMIT.as_millis() as u32;
+    ensure!(
+        unsafe { WaitForSingleObject(raw, timeout) } == WAIT_OBJECT_0,
+        messages().instance_unresponsive()
+    );
+    Ok(())
+}
+
+pub fn claim_or_forward(project: Option<&Path>) -> Result<Option<Instance>> {
+    wait_for_restart()?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let raw = unsafe { CreateMutexW(ptr::null(), 0, MUTEX) };
@@ -42,7 +197,7 @@ pub fn claim_or_forward(project: Option<&Path>) -> Result<Option<OwnedHandle>> {
         let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let guard = unsafe { OwnedHandle::from_raw_handle(raw) };
         if !exists {
-            return Ok(Some(guard));
+            return Instance::start(guard).map(Some);
         }
         // Do not keep an exiting instance's mutex alive while looking for its window.
         drop(guard);
@@ -101,88 +256,101 @@ fn forward(hwnd: HWND, project: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-pub fn listen(window: &Window, panel: WeakEntity<GitPanel>, cx: &mut App) -> Result<()> {
-    let native = HasWindowHandle::window_handle(window)
-        .ok()
-        .context(messages().window_handle())?;
-    let RawWindowHandle::Win32(handle) = native.as_raw() else {
-        bail!(messages().no_win32_handle());
-    };
-    let hwnd = handle.hwnd.get() as HWND;
-    let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(32);
-    let sender = Box::into_raw(Box::new(tx));
-    // The window owns this reference until WM_NCDESTROY. Publish the marker only
-    // after its handler can acknowledge requests.
-    unsafe {
-        if SetWindowSubclass(hwnd, Some(receive), LAUNCH, sender as usize) == 0 {
-            drop(Box::from_raw(sender));
-            bail!(messages().receive_launch());
-        }
-        if SetPropW(hwnd, WINDOW_MARKER, hwnd) == 0 {
-            let error = io::Error::last_os_error();
-            if RemoveWindowSubclass(hwnd, Some(receive), LAUNCH) != 0 {
-                drop(Box::from_raw(sender));
-            }
-            return Err(error).context(messages().mark_window());
-        }
-    }
-    let window = window.window_handle();
-    cx.spawn(async move |cx| {
-        while let Ok(project) = rx.recv().await {
-            if window
-                .update(cx, |_, window, cx| {
-                    window.activate_window();
-                    if let Some(path) = project {
-                        let _ = panel.update(cx, |panel, cx| panel.load_project(path, cx));
-                    }
-                })
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
-    .detach();
-    Ok(())
-}
-
 unsafe extern "system" fn receive(
-    hwnd: HWND,
-    msg: u32,
+    window: HWND,
+    message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    id: usize,
+    _: usize,
     data: usize,
 ) -> LRESULT {
-    let sender = data as *mut Sender<Option<PathBuf>>;
-    if msg == WM_NCDESTROY {
-        unsafe {
-            RemovePropW(hwnd, WINDOW_MARKER);
-            RemoveWindowSubclass(hwnd, Some(receive), id);
-            drop(Box::from_raw(sender));
-        }
-    } else if msg == WM_COPYDATA && lparam != 0 {
+    if message == WM_COPYDATA && lparam != 0 {
+        // WM_COPYDATA owns both buffers for this synchronous call only.
         let packet = unsafe { &*(lparam as *const COPYDATASTRUCT) };
         if packet.dwData == LAUNCH {
-            let size = packet.cbData as usize;
-            let path = if size == 0 {
+            let bytes = packet.cbData as usize;
+            let project = if bytes == 0 {
                 None
             } else {
-                if !size.is_multiple_of(2) || size > MAX_PATH_UNITS * 2 || packet.lpData.is_null() {
+                if !bytes.is_multiple_of(2) || bytes > MAX_PATH_UNITS * 2 || packet.lpData.is_null()
+                {
                     return 0;
                 }
-                // WM_COPYDATA owns this buffer only for the duration of the call.
-                let bytes = unsafe { std::slice::from_raw_parts(packet.lpData.cast::<u8>(), size) };
-                let (pairs, _) = bytes.as_chunks::<2>();
-                let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(packet.lpData.cast::<u8>(), bytes) };
+                let units: Vec<_> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
+                    .collect();
                 let path = PathBuf::from(OsString::from_wide(&units));
                 if !path.is_absolute() || units.contains(&0) {
                     return 0;
                 }
                 Some(path)
             };
-            return unsafe { &*sender }.try_send(path).is_ok() as LRESULT;
+            let sender = unsafe { &*(data as *const Sender<Launch>) };
+            let (accepted, reply) = mpsc::channel();
+            return (sender.try_send(Launch { project, accepted }).is_ok()
+                && reply.recv_timeout(Duration::from_secs(4)).is_ok())
+                as LRESULT;
         }
     }
-    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    if message == WM_CLOSE {
+        return 0;
+    }
+    if message == WM_NCDESTROY {
+        unsafe { RemovePropW(window, WINDOW_MARKER) };
+    }
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "system" fn find_test_endpoint(window: HWND, data: LPARAM) -> i32 {
+        let sought = unsafe { &mut *(data as *mut HWND) };
+        if *sought == window {
+            *sought = ptr::null_mut();
+            return 0;
+        }
+        1
+    }
+
+    #[test]
+    fn legacy_packet_round_trips_non_unicode_and_rejects_unaccepted_launches() {
+        let (send, requests) = async_channel::bounded::<Launch>(1);
+        // The test endpoint has no public marker and never acquires the production mutex.
+        let relay = Relay::start(send).unwrap();
+        let mut sought = relay.window as HWND;
+        unsafe {
+            EnumWindows(
+                Some(find_test_endpoint),
+                (&mut sought as *mut HWND) as LPARAM,
+            )
+        };
+        assert!(
+            sought.is_null(),
+            "legacy EnumWindows must enumerate the relay"
+        );
+        let path = PathBuf::from(OsString::from_wide(&[67, 58, 92, 0xd800, 65]));
+        thread::scope(|scope| {
+            let listener = scope.spawn(|| {
+                let launch = requests.recv_blocking().unwrap();
+                assert_eq!(launch.project.as_deref(), Some(path.as_path()));
+                launch.accepted.send(()).unwrap();
+                let launch = requests.recv_blocking().unwrap();
+                assert!(launch.project.is_none());
+                launch.accepted.send(()).unwrap();
+                drop(requests.recv_blocking().unwrap());
+            });
+            forward(relay.window as HWND, Some(&path)).unwrap();
+            forward(relay.window as HWND, None).unwrap();
+            assert!(forward(relay.window as HWND, None).is_err());
+            listener.join().unwrap();
+        });
+    }
 }

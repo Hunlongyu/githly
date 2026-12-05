@@ -1,23 +1,28 @@
 # Githly 原生开发进度
 
-当前版本为 0.1.12，在 Windows x64、macOS Apple Silicon / Intel 和 Ubuntu 24.04 amd64 上构建和验证。
+当前 Cargo 版本为 0.1.13。自动 CI 和标签发布的目标是 Windows x64。
 
 ## 技术与构建
 
-- Rust 1.99.1，MSVC 工具链；GPUI Kit 0.9.1，默认 GPUI 后端（gpui-pre 0.3.12）。
+- 固定 Rust 1.99.1 和 NSH 0.8.1。Windows 使用 MSVC，Linux 使用 GTK 4.14 或更高版本。
 - 系统 Git CLI，异步读取；不内置 Git，不引入 libgit2。
-- 日常使用 `cargo build` / `cargo run`，仅在需要发布构建时添加 `--release`。
+- 日常使用 `cargo build` / `cargo run`。Windows 单文件发布使用 `./scripts/build-windows.ps1` 静态链接 C 运行库并裁剪 NSH 宿主注册表。
 - Cargo 使用默认 CPU 并发，没有固定 jobs 限制。
-- Windows 图标和版本信息由 `build.rs` 嵌入 EXE；主线程预留 8 MiB 栈，页面按需提交。
-- `vendor/gpui-component` 保留 Diff 布局、文本选择和分段控件的必要补丁，详见其中的 `PATCHES.txt` 与 `LICENSE-APACHE`。
+- Windows 图标和版本信息由 `build.rs` 嵌入 EXE。
+- Windows 标题栏用 NSH `TitleBar`，项目、工作树及分支选择器共用同一行。系统处理窗口按钮、拖动与贴靠。
+- Windows 宿主关闭默认特性，`nsh-base/editor` 提供 DiffView，`nsh-core/svg` 提供 SVG 尺寸读取和受限渲染。界面只嵌入实际使用的 Lucide SVG 图标，使用 NSH 原生 `Svg` 显示。用 `cargo tree --locked --target x86_64-pc-windows-msvc -e normal` 检查发行依赖。
+- NSH 0.8.1 的 `nsh-base` 会编译 `markdown`。对 18,622,976 字节的 Windows Release 进行机器码一致的对照构建后，未发现 Markdown 解析器或 TextView 渲染器。DiffView 会复用文本样式并保留 Markdown 文件类型信息。该构建保留了一个由 `markdown` 实例化的通用 `Vec<(String, String)>` 析构函数，NSH 网络代码也调用它。
+- 同一静态 CRT 配置下，移除 Windows 宿主的默认控件注册后，EXE 降至 18,113,024 字节。纯 Rust 引擎再跳过 JS 模块注册后，EXE 降至 16,845,312 字节。CI 直接在发行 EXE 中检查 `AccordionItem` 和 WebSocket 模块的完整类型名，防止这些注册代码重新进入成品。
+- 文本补丁直接传给 NSH `DiffView`，启用 `editor` 以显示双栏差异、自动换行、行号和行内改动。图片对比的两侧各使用一个 `Image`，透明区域使用 `ColorSwatch` 的棋盘格。[DiffView](https://nsh.dev/elements/diff-view/) · [Image](https://nsh.dev/elements/image/)
+- 工作区的分组文件使用 `Tree`，提交历史和详情文件使用 `virtual_list`，可拖动分栏使用 `ResizablePanel`。设置使用 `Dialog`、`Tabs`、`RadioGroup` 和 `Switch`。提交关系图按可见行绘制 Git 父子关系。发行包携带 [NSH 许可证](../assets/licenses/NSH-LICENSE-APACHE)。
 
 ## 已实现
 
 - 普通启动显示项目选择页，可从最近项目选择仓库或拖入目录。启动参数指定仓库时直接打开该目录。
 - 本地 / 远程跟踪分支历史浏览、全部分支范围；独立入口切换已有本地分支，拒绝脏工作区和进行中的 Git 操作。
 - 更改列表汇总已暂存和未暂存的文件，支持路径筛选，保留双重状态，并在后台统计净增删行数。Stash 文件和 Diff 包含保存的未跟踪内容，绑定固定对象。
-- 当前浏览范围首批按历史列表高度读取约两屏，接近底部自动滚动续载；支持关系图 / 普通列表、搜索已加载记录和元数据显示配置。
-- 自动核对本地状态：前台约 3 秒，后台约 600 秒，重新聚焦且距上次读取满 3 秒时立即核对；一轮结束后再计时，不堆积请求。已移除刷新按钮与 F5。
+- 当前浏览范围首批读取 64 条提交，接近底部自动滚动续载；支持关系图 / 普通列表、搜索已加载记录和元数据显示配置。
+- 前台从 3 秒开始核对本地状态，连续无变化时逐步延长到 60 秒。切回窗口时立即核对，3 秒内的重复切换复用最近一次读取。进入后台后每 600 秒核对一次。
 - 点击提交默认打开第一个变更文件；双栏文本 Diff 等宽换行，保留行号和增删标色。
 - 图片 Diff：PNG、JPEG、GIF、WebP、BMP、ICO、TIFF、SVG；GIF / WebP 预览首帧。
 - 更改、历史、分支及 Diff 文件列表按可见范围渲染。
@@ -26,34 +31,35 @@
 - Git 缺失提示、重新检测、手动选择现有 git.exe、官网入口。
 - Worktree 按需浏览及打开、异常 Git 操作提示、完整提交说明、Diff 上下变化导航、清除最近项目、面板尺寸持久化。
 - Ctrl+F、Ctrl+B、历史与文件方向键 / Home / End；完整键盘和无障碍流程仍有待补齐。
-- GitHub Actions / 标签 Release 配置、ZIP / Inno Setup 脚本、更新清单；默认启动检查，应用内展示更新说明和下载进度，内置下载镜像，分别校验安装包和便携 ZIP。详见 [发布与更新](releases.md)。
+- GitHub Actions 在稳定标签发布 Windows 单文件、兼容 ZIP 和 Inno 安装包。便携版从 NSH 清单获取独立 EXE 的长度和 SHA-256，校验后替换当前 EXE。详见 [发布与更新](releases.md)。
 
 ## 边界与后续工作
 
 完整开发与验收清单见 [TODO](../TODO.md)。
 
-- 自动刷新采用低频轮询，优先控制负载，不依赖递归文件监测。统计至少间隔 60 秒自动重算。worktree 状态在展开顶栏下拉菜单时核对。
+- 常规轮询只读取工作区状态。引用、stash 和 worktree 列表在低频完整核对时读取。行数统计通过变更摘要、文件大小和修改时间复用结果，每 15 分钟重新计数，以涵盖保留时间戳的等长编辑。超过 512 个变更文件时，Git 状态变化触发重算，状态相同则每 5 分钟重新计数。
 - 完整键盘导航、历史缓存淘汰重载、真实仓库性能采样及干净环境跨版本升级仍暂缓。
 - 发布包暂未配置代码签名证书。下载失败时会自动尝试内置镜像。
 - 不提供提交、暂存、丢弃更改、Pull、Push、Fetch 或冲突解决操作。
 - 远程分支及领先 / 落后数量只基于本地已有引用，不代表服务器实时状态。
-- macOS（Apple Silicon / Intel）与 Ubuntu 24.04 amd64 测试包由 desktop.yml 原生构建。Windows 保留独立安装程序。
 
-## 配置和日志
+## 配置
 
 启动时优先读写可执行文件同目录的 `config.json`。该文件不存在时使用用户配置目录，Windows 下为 `%APPDATA%\githly\config.json`，缺失时创建默认配置。配置保存 Git 路径、最近项目、主题、动效、历史显示及面板尺寸。损坏或不兼容的配置不被静默覆盖。
-
-普通运行日志：`%LOCALAPPDATA%\githly\logs`，默认记录警告和错误。
 
 临时内存诊断已移除：没有桌面 JSONL 采样、分配器统计、诊断 feature、自检参数或 Ctrl+Shift+M 入口。已完成的内存优化与回归测试继续保留。
 
 ## 验证
 
 ```powershell
-cargo test --features ui-tests
-cargo clippy --all-targets --features ui-tests -- -D warnings
-cargo build
+cargo test --locked -- --test-threads=1
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
 ```
+
+2026-12-05 的 NSH 迁移已在 Windows 上运行设置与更新的无窗口组件测试，覆盖对话框、即时切换语言、历史显示开关、更新说明和下载进度。使用 Debug 可执行文件在临时目录运行 Windows 打包脚本，核对了 ZIP 注释中的 NSH 许可证以及安装版、便携版两份更新清单的字节数和 SHA-256。以下记录来自迁移前的版本。
+
+2026-11-16：升级 GPUI Kit / Component 至 0.10.0、zip 至 9.6.0、ureq 至 3.5.2，锁文件共更新 41 个包。组件采用上游双栏 Diff 滚动与裁剪选择实现，保留非 UTF-8 路径显示、字号、边界裁剪、完全裁剪文本的选择过滤和分段控件适配。Windows 默认后端执行 `cargo test --locked --features ui-tests -- --test-threads=1`，80 项常规测试通过；另行显式运行历史压力测试通过，覆盖 19,685 和 100,000 条生成提交。100,000 条提交首批约 0.57 秒，全流读取及顺序比较约 2.08 秒。格式检查、`cargo clippy --locked --all-targets --features ui-tests -- -D warnings`、可选后端的 `cargo check --locked --features gpui-fast` 和默认后端的 `cargo build --locked` 均通过。Debug 产物位于 `target/debug/githly.exe`；本轮未运行 macOS / Linux 验证。
 
 2026-11-13：在升级后的锁定依赖上，按 CI 的单线程方式重新运行 `cargo test --locked --features ui-tests -- --test-threads=1`，80 项测试全部通过；另行显式运行历史压力测试通过，覆盖 19,685 和 100,000 条生成提交。100,000 条提交首批约 0.51 秒，全流读取及顺序比较约 2.08 秒。`cargo fmt --all -- --check` 和 `cargo clippy --locked --all-targets --features ui-tests -- -D warnings` 均通过。本轮验证平台为 Windows，使用默认 GPUI 后端。
 
@@ -63,7 +69,7 @@ cargo build
 
 Inno Setup 6.7.4 实际编译通过；已生成安装包（约 8.2 MiB）、便携 ZIP（约 9.9 MiB）、update.json 和 SHA256SUMS。已核对清单版本 / 安装包大小与摘要、所有校验条目、ZIP 中 EXE 与 Release 构建一致，以及错误标签被拒绝。此项记录为本机打包验证。
 
-压力测试命令：`cargo test --features ui-tests large_history_stream_stress -- --ignored --nocapture`。本机 Debug 后端结果：19,685 条生成提交首批约 0.51 秒、全流与顺序比对约 0.86 秒；100,000 条首批约 0.79 秒、全流与比对约 2.28 秒。验证固定会话、完整顺序、批次共享及释放；625 条含合并的独立测试逐行比较关系图。这些结果不替代真实仓库、冷启动、Release UI 帧耗时或长期内存验收。
+压力测试命令：`cargo test --locked large_history_stream_stress -- --ignored --nocapture`。本机 Debug 后端结果：19,685 条生成提交首批约 0.51 秒、全流与顺序比对约 0.86 秒；100,000 条首批约 0.79 秒、全流与比对约 2.28 秒。验证固定会话、完整顺序、批次共享及释放；625 条含合并的独立测试逐行比较关系图。这些结果不替代真实仓库、冷启动、Release UI 帧耗时或长期内存验收。
 
 原生窗口已检查更改范围、统计及设置布局；没有正式 Release 时会显示 HTTP 404 的可恢复错误，不阻塞主界面。
 
@@ -71,7 +77,9 @@ Inno Setup 6.7.4 实际编译通过；已生成安装包（约 8.2 MiB）、便�
 
 常规 Git 查询的标准输出上限为 8 MiB，错误输出上限为 64 KiB，读取超时为 20 秒。刷新时逐条读取引用并计算摘要，分支列表和单条引用各限 8 MiB。单文件文本 Diff 上限为 2 MiB，未跟踪文本上限为 1 MiB。超限显示错误。
 
-图片单侧原始文件上限 8 MiB，位图解码预算 64 MiB，单边最大 16,384 像素；预览最长边不超过 1,600 像素。SVG 不读取外部文件引用。
+补丁超过 256 KiB、4,000 行或单行 4 KiB 时分页。能按完整差异块拆分的页面继续使用 NSH 双栏，其余页面显示统一差异文本。两种模式都能访问读取上限内的完整补丁。
+
+图片单侧原始文件上限 8 MiB，位图解码预算 64 MiB，单边最大 16,384 像素，预览最长边不超过 1,600 像素。快速切换文件时只允许一组图片执行读取和解码，撤销已过期的等候请求。SVG 由 NSH 渲染。
 
 这些阈值用于控制读取和渲染成本，并非完整的大型仓库性能承诺。
 

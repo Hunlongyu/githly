@@ -1,5 +1,5 @@
 use super::*;
-use futures_lite::io::{AsyncBufRead, BufReader};
+use futures_lite::io::{AsyncBufRead, AsyncWriteExt, BufReader, BufWriter};
 use std::{
     ops::Index,
     pin::Pin,
@@ -7,6 +7,31 @@ use std::{
 };
 
 pub const HISTORY_BATCH: usize = 100;
+
+pub(super) fn log_args(page: &str) -> [&str; 8] {
+    [
+        "log",
+        "-z",
+        "--topo-order",
+        "--date=format-local:%Y-%m-%d %H:%M",
+        "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%P%x00%D",
+        page,
+        "--stdin",
+        "--",
+    ]
+}
+
+// Every root is a resolved object ID. Feed the same snapshot to both log
+// queries without putting thousands of refs on the Windows command line.
+pub(super) async fn write_roots(pipe: async_process::ChildStdin, roots: &[String]) -> Result<()> {
+    let mut input = BufWriter::new(pipe);
+    for root in roots {
+        input.write_all(root.as_bytes()).await?;
+        input.write_all(b"\n").await?;
+    }
+    input.flush().await?;
+    Ok(())
+}
 
 /// Shared batches: extending history copies a small index, not all old strings
 /// and graph edges. The entire session is released when its project is closed.
@@ -60,6 +85,7 @@ impl<T> Index<usize> for History<T> {
 pub struct HistoryStream {
     child: async_process::Child,
     stdout: BufReader<async_process::ChildStdout>,
+    roots: Arc<[String]>,
 }
 
 impl HistoryStream {
@@ -68,37 +94,15 @@ impl HistoryStream {
             !repository.history_roots.is_empty(),
             LocalizedText::new(Locale::no_more_history)
         );
-        let mut command = std::process::Command::new(&git.executable);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        command
-            .current_dir(&repository.root)
-            .args([
-                "--no-pager",
-                "log",
-                "-z",
-                "--topo-order",
-                "--date=format-local:%Y-%m-%d %H:%M",
-                "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%P%x00%D",
-            ])
-            .arg(format!("--skip={}", repository.commits.len()))
-            .args(repository.history_roots.iter())
-            .arg("--")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("LC_ALL", "C");
-        let mut command = async_process::Command::from(command);
+        let mut command = git.read_command(
+            Some(&repository.root),
+            log_args(&format!("--skip={}", repository.commits.len())),
+        );
         // No unread error pipe can block the stream. Nonzero exit is surfaced
         // below; cancellation kills and reaps the owned child.
         let mut child = command
-            .kill_on_drop(true)
             .reap_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()?;
         let stdout = BufReader::new(
@@ -107,7 +111,11 @@ impl HistoryStream {
                 .take()
                 .with_context(|| LocalizedText::new(Locale::read_history))?,
         );
-        Ok(Self { child, stdout })
+        Ok(Self {
+            child,
+            stdout,
+            roots: repository.history_roots.clone(),
+        })
     }
 
     pub async fn extend(&mut self, previous: &Repository) -> Result<Repository> {
@@ -119,6 +127,9 @@ impl HistoryStream {
     }
 
     async fn read_batch(&mut self, previous: &Repository) -> Result<Repository> {
+        if let Some(pipe) = self.child.stdin.take() {
+            write_roots(pipe, &self.roots).await?;
+        }
         let mut bytes = Vec::new();
         let mut complete = false;
         // Every record has seven NUL-terminated fields. Limit allocation while

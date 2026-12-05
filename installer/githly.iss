@@ -20,7 +20,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
 OutputDir={#OutputPath}
 OutputBaseFilename=Githly-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\assets\branding\githly.ico
@@ -33,7 +33,8 @@ WizardStyle=modern
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "Githly.exe"; Flags: ignoreversion
-Source: "..\vendor\gpui-component\LICENSE-APACHE"; DestDir: "{app}"; DestName: "GPUI-Component-LICENSE.txt"; Flags: ignoreversion
+Source: "..\assets\licenses\NSH-LICENSE-APACHE"; DestDir: "{app}"; DestName: "NSH-LICENSE.txt"; Flags: ignoreversion
+Source: "..\assets\licenses\LUCIDE-LICENSE"; DestDir: "{app}"; DestName: "LUCIDE-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Githly"; Filename: "{app}\Githly.exe"

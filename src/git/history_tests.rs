@@ -44,14 +44,11 @@ fn non_utf8_git_paths_stay_distinct_in_history_statistics_and_diff_labels() {
             )
             .await
             .unwrap();
-        let rendered =
-            gpui_kit::component::diff::DiffFile::parse(std::str::from_utf8(&patch).unwrap())
-                .unwrap();
-        for (diff, file) in rendered.iter().zip(&files) {
-            assert_eq!(diff.path().as_str(), file.display_path());
-        }
-        assert_eq!(rendered.len(), files.len());
-        assert_ne!(files[0].display_path(), files[1].display_path());
+        let patch = std::str::from_utf8(&patch).unwrap();
+        assert!(patch.contains(r#""b/a\376""#));
+        assert!(patch.contains(r#""b/a\377""#));
+        assert_eq!(files[0].display_path(), r"a\xFE");
+        assert_eq!(files[1].display_path(), r"a\xFF");
     });
 }
 
@@ -158,6 +155,11 @@ pub(crate) fn fixture(count: usize) -> (tempfile::TempDir, Git) {
         }
         input.push('\n');
     }
+    fast_import(&git, directory.path(), &input);
+    (directory, git)
+}
+
+fn fast_import(git: &Git, root: &Path, input: &str) {
     let mut cmd = std::process::Command::new(&git.executable);
     #[cfg(windows)]
     {
@@ -165,7 +167,7 @@ pub(crate) fn fixture(count: usize) -> (tempfile::TempDir, Git) {
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
-        .current_dir(directory.path())
+        .current_dir(root)
         .args(["fast-import", "--quiet"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -184,7 +186,6 @@ pub(crate) fn fixture(count: usize) -> (tempfile::TempDir, Git) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    (directory, git)
 }
 
 #[test]
@@ -358,6 +359,84 @@ fn stream_exact_boundary_and_empty_repository_are_handled() {
     command(&git, empty.path(), &["init", "-b", "main"]);
     let repo = futures_lite::future::block_on(git.open(empty.path(), 46)).unwrap();
     assert!(repo.history_complete && repo.commits.is_empty());
+}
+
+#[test]
+fn all_branches_streams_roots_beyond_the_windows_command_line_limit() {
+    let (directory, git) = fixture(1);
+    let root = directory.path();
+    let mut input = String::new();
+    for i in 0..810 {
+        let timestamp = 1_700_000_010 + i;
+        input.push_str(&format!(
+            "commit refs/heads/topic/{i}\ncommitter Test <t@example.org> {timestamp} +0000\ndata 3\ntip\n\n"
+        ));
+    }
+    fast_import(&git, root, &input);
+    let ids = String::from_utf8(command(&git, root, &["rev-list", "--branches"])).unwrap();
+    let expected: std::collections::BTreeSet<_> = ids.lines().collect();
+    assert_eq!(expected.len(), 811);
+    futures_lite::future::block_on(async {
+        let repo = git.open(root, 46).await.unwrap();
+        let mut all = git.browse(&repo, HistoryScope::All, 46).await.unwrap();
+        assert_eq!(all.history_roots.len(), 811);
+        assert_eq!(all.commits.len(), 46);
+        // The next query must still walk the snapshot from the first page.
+        command(&git, root, &["update-ref", "-d", "refs/heads/topic/0"]);
+        let mut stream = HistoryStream::start(&git, &all).unwrap();
+        while !all.history_complete {
+            all = stream.extend(&all).await.unwrap();
+        }
+        assert_eq!(all.commits.len(), expected.len());
+        assert_eq!(
+            all.commits
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    });
+}
+
+#[test]
+fn deleting_the_browsed_branch_restores_head_and_keeps_worktree_refreshing() {
+    let (directory, git) = fixture(8);
+    let root = directory.path();
+    command(&git, root, &["branch", "review", "HEAD~3"]);
+    futures_lite::future::block_on(async {
+        let repo = git.open(root, 2).await.unwrap();
+        let review = git
+            .browse(&repo, HistoryScope::Branch("refs/heads/review".into()), 2)
+            .await
+            .unwrap();
+        assert_eq!(review.commits[0].subject, "commit 5");
+        command(&git, root, &["branch", "-D", "review"]);
+        std::fs::write(root.join("first.txt"), "first").unwrap();
+
+        // A reader in the middle normally keeps its page until scrolling back to the top.
+        let head = git.refresh(&review, false, true, 2).await.unwrap().unwrap();
+        assert_eq!(head.history_scope, HistoryScope::Head);
+        assert!(!head.history_pending);
+        assert_eq!(head.history_roots, repo.history_roots);
+        assert_eq!(head.commits[0].subject, "commit 8");
+        assert!(!Arc::ptr_eq(&head.commits, &review.commits));
+        assert!(!Arc::ptr_eq(&head.graph, &review.graph));
+        assert!(!head.branches.iter().any(|branch| branch.name == "review"));
+        assert_eq!(head.changes[0].path.as_slice(), b"first.txt");
+        let mut stream = HistoryStream::start(&git, &head).unwrap();
+        let paged = stream.extend(&head).await.unwrap();
+        assert_eq!(paged.commits.len(), 8);
+        assert_eq!(paged.commits[2].subject, "commit 6");
+
+        std::fs::write(root.join("second.txt"), "second").unwrap();
+        let next = git.refresh(&paged, false, false, 2).await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&paged.commits, &next.commits));
+        assert!(
+            next.changes
+                .iter()
+                .any(|file| file.path.as_slice() == b"second.txt")
+        );
+    });
 }
 
 #[test]
@@ -671,13 +750,18 @@ fn linked_worktrees_report_status_and_checkout_respects_occupancy() {
     );
     std::fs::write(path.join("new.txt"), "worktree change").unwrap();
     futures_lite::future::block_on(async {
-        let entries = git.worktrees(directory.path()).await.unwrap();
+        let entries = git.worktree_entries(directory.path()).await.unwrap();
         assert_eq!(entries.len(), 2);
         let worktree = entries
             .iter()
             .find(|entry| entry.branch.to_string() == "linked")
             .unwrap();
-        assert_eq!(worktree.status_label(), messages().worktree_changes(1));
+        assert_eq!(worktree.status_label(None), messages().status_unchecked());
+        let status = git.worktree_status(&worktree.path).await;
+        assert_eq!(
+            worktree.status_label(Some(&status)),
+            messages().worktree_changes(1)
+        );
         assert_eq!(git.open(&worktree.path, 46).await.unwrap().branch, "linked");
         assert!(git.switch_branch(directory.path(), "linked").await.is_err());
         assert_eq!(git.open(directory.path(), 46).await.unwrap().branch, "main");

@@ -1,11 +1,11 @@
-use crate::{app::GitPanel, i18n::messages};
+use crate::i18n::messages;
 use anyhow::{Context, Result, ensure};
 use async_io::{Async, Timer};
 use futures_lite::{
     future,
     io::{AsyncReadExt, AsyncWriteExt},
 };
-use gpui_kit::{App, WeakEntity, Window};
+use nsh_core::prelude::spawn;
 use std::{
     fs::{self, File, TryLockError},
     io::{self, Read, Write},
@@ -110,9 +110,8 @@ pub fn claim_or_forward(project: Option<&Path>) -> Result<Option<Instance>> {
 }
 
 impl Instance {
-    pub fn listen(self, window: &Window, panel: WeakEntity<GitPanel>, cx: &mut App) {
-        let window = window.window_handle();
-        cx.spawn(async move |cx| {
+    pub fn listen(self, open: impl Fn(Option<PathBuf>) + 'static) {
+        spawn(async move {
             while let Ok((mut stream, _)) = self.listener.accept().await {
                 let mut bytes = Vec::new();
                 let mut read = (&mut stream).take(LIMIT as u64 + 1);
@@ -131,22 +130,11 @@ impl Instance {
                 if count != 0 && !path.is_absolute() {
                     continue;
                 }
-                let accepted = window
-                    .update(cx, |_, window, cx| {
-                        window.activate_window();
-                        if count > 0 {
-                            return panel
-                                .update(cx, |panel, cx| panel.load_project(path, cx))
-                                .is_ok();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                let _ = stream.write_all(&[u8::from(accepted)]).await;
+                open((count > 0).then_some(path));
+                let _ = stream.write_all(&[1]).await;
             }
             // Keep the lock and socket owned by this task for its entire lifetime.
             drop(self);
-        })
-        .detach();
+        });
     }
 }

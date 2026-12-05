@@ -1,5 +1,7 @@
-// GPUI loads icon resource 1 from the executable for the native window/taskbar.
+// Icon and redistribution notices travel with the standalone executable.
 1 ICON "githly.ico"
+101 RCDATA "NSH-LICENSE-APACHE"
+102 RCDATA "LUCIDE-LICENSE"
 
 #include "githly-version.h"
 

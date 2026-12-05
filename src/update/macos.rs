@@ -102,11 +102,13 @@ pub(super) fn install(dmg: &Path, version: &str) -> Result<PathBuf> {
         stage.path(),
         version,
     );
-    if let Err(error) = run(Command::new("/usr/bin/hdiutil")
+    if run(Command::new("/usr/bin/hdiutil")
         .arg("detach")
         .arg(mount.path()))
+    .is_err()
     {
-        tracing::warn!("Could not detach {}: {error:#}", mount.keep().display());
+        // A mounted image must not be removed by TempDir on drop.
+        let _ = mount.keep();
     }
     result?;
     Ok(target)

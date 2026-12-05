@@ -13,7 +13,6 @@ pub struct StashDetail {
     pub files: Vec<ChangedFile>,
     pub untracked_revision: Option<String>,
     pub untracked_paths: std::collections::HashSet<BString>,
-    pub body: LocalizedText,
 }
 
 pub(super) fn parse_stashes(bytes: &[u8]) -> Vec<Stash> {
@@ -47,8 +46,8 @@ impl Git {
                 "--",
             ],
         );
-        let (output, mut files, body) =
-            futures_util::try_join!(log, self.commit_files(root, id), self.commit_body(root, id))?;
+        let (output, mut files) =
+            futures_lite::future::try_zip(log, self.commit_files(root, id)).await?;
         let commit = parse_log(&output)
             .into_iter()
             .next()
@@ -68,7 +67,6 @@ impl Git {
             files,
             untracked_revision,
             untracked_paths,
-            body,
         })
     }
 }

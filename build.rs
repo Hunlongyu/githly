@@ -2,6 +2,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/windows/githly.rc");
     println!("cargo:rerun-if-changed=assets/branding/githly.ico");
+    println!("cargo:rerun-if-changed=assets/licenses/NSH-LICENSE-APACHE");
+    println!("cargo:rerun-if-changed=assets/licenses/LUCIDE-LICENSE");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -20,17 +22,11 @@ fn main() {
             ["githly"],
             embed_resource::ParamsIncludeDirs([
                 std::path::Path::new("assets/branding"),
+                std::path::Path::new("assets/licenses"),
                 out_dir.as_path(),
             ]),
         )
         .manifest_required()
         .expect("failed to embed the Githly Windows resources");
-    }
-
-    // Native GPUI controls have deep render/layout calls in debug builds.
-    // The MSVC default 1 MiB main-thread stack overflows when rendering the
-    // animated TabBar; reserve 8 MiB (pages are committed only as needed).
-    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
-        println!("cargo:rustc-link-arg-bin=githly=/STACK:8388608");
     }
 }

@@ -198,6 +198,15 @@ impl Git {
         S: AsRef<OsStr>,
         F: Future<Output = Result<T>>,
     {
+        self.run_with_input(root, args, None, accept, read_stdout)
+            .await
+    }
+
+    fn read_command<I, S>(&self, root: Option<&Path>, args: I) -> async_process::Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let mut command = std::process::Command::new(&self.executable);
         #[cfg(windows)]
         {
@@ -221,6 +230,26 @@ impl Git {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        command
+    }
+
+    async fn run_with_input<I, S, T, F>(
+        &self,
+        root: Option<&Path>,
+        args: I,
+        revisions: Option<&[String]>,
+        accept: impl FnOnce(std::process::ExitStatus, &T) -> bool,
+        read_stdout: impl FnOnce(async_process::ChildStdout) -> F,
+    ) -> Result<T>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+        F: Future<Output = Result<T>>,
+    {
+        let mut command = self.read_command(root, args);
+        if revisions.is_some() {
+            command.stdin(std::process::Stdio::piped());
+        }
         let mut child = command
             .spawn()
             .with_context(|| LocalizedText::new(Locale::start_git))?;
@@ -232,11 +261,20 @@ impl Git {
             .stderr
             .take()
             .with_context(|| LocalizedText::new(Locale::read_git_stderr))?;
+        let input = child.stdin.take().zip(revisions);
         let (status, stdout, stderr) = futures_lite::future::race(
             async {
-                let (stdout, stderr) =
-                    futures_lite::future::try_zip(read_stdout(stdout), drain_capped(stderr))
-                        .await?;
+                let write_input = async {
+                    if let Some((pipe, roots)) = input {
+                        history::write_roots(pipe, roots).await?;
+                    }
+                    anyhow::Ok(())
+                };
+                let (_, stdout, stderr) = futures_util::try_join!(
+                    write_input,
+                    read_stdout(stdout),
+                    drain_capped(stderr)
+                )?;
                 Ok((child.status().await?, stdout, stderr))
             },
             async {
@@ -274,6 +312,25 @@ impl Git {
         refresh_lists: bool,
         initial_limit: usize,
     ) -> Result<Option<Repository>> {
+        if !refresh_lists && !(previous.history_pending && update_history) {
+            let status = status::parse(&self.read_status(&previous.root).await?, Some(previous))?;
+            if status.head == previous.head && status.branch == previous.branch {
+                let operations = operation_states(&previous.git_dir, &status.changes);
+                if status.changes_digest == previous.changes_digest
+                    && status.tracking == previous.tracking
+                    && operations == previous.operation_states
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(Repository {
+                    changes: status.changes,
+                    changes_digest: status.changes_digest,
+                    tracking: status.tracking,
+                    operation_states: operations,
+                    ..previous.clone()
+                }));
+            }
+        }
         let next = self
             .read_repository(
                 previous.root.clone(),
@@ -332,7 +389,7 @@ impl Git {
         );
         let git_dir = self.git_dir(root).await?;
         anyhow::ensure!(
-            operation_states(&git_dir).is_empty(),
+            operation_states(&git_dir, &[]).is_empty(),
             LocalizedText::new(Locale::busy_checkout)
         );
         let reference = format!("refs/heads/{name}");
@@ -401,6 +458,21 @@ impl Git {
             .to_owned())
     }
 
+    async fn read_status(&self, root: &Path) -> Result<Vec<u8>> {
+        self.run(
+            Some(root),
+            [
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--ahead-behind",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )
+        .await
+    }
+
     async fn read_repository(
         &self,
         root: PathBuf,
@@ -415,17 +487,7 @@ impl Git {
                 None => self.git_dir(&root).await,
             }
         };
-        let status = self.run(
-            Some(&root),
-            [
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "--ahead-behind",
-                "-z",
-                "--untracked-files=all",
-            ],
-        );
+        let status = self.read_status(&root);
         let refs = self.run_with_stdout(
             Some(&root),
             [
@@ -494,9 +556,18 @@ impl Git {
             changes,
             changes_digest,
         } = status::parse(&status, previous)?;
-        let history_scope = previous
+        let mut history_scope = previous
             .map(|repo| repo.history_scope.clone())
             .unwrap_or_default();
+        let mut branch_tips = refs.lines().filter_map(|line| {
+            let mut fields = line.split(|byte| *byte == 0);
+            let name = fields.next()?;
+            if !fields.next()?.is_empty() {
+                return None;
+            }
+            let object = fields.nth(1)?.to_str().ok()?;
+            Some((name, object))
+        });
         let mut roots = Vec::new();
         match &history_scope {
             HistoryScope::Head => {
@@ -505,23 +576,16 @@ impl Git {
                 }
             }
             HistoryScope::Branch(reference) => {
-                let expression = format!("{reference}^{{commit}}");
-                let object = self
-                    .run(Some(&root), ["rev-parse", "--verify", &expression])
-                    .await?;
-                roots.push(String::from_utf8_lossy(&object).trim().to_string());
+                if let Some((_, tip)) = branch_tips.find(|(name, _)| *name == reference.as_bytes())
+                {
+                    roots.push(tip.to_owned());
+                } else {
+                    history_scope = HistoryScope::Head;
+                    roots.extend(head.iter().cloned());
+                }
             }
             HistoryScope::All => {
-                for line in String::from_utf8_lossy(&refs).lines() {
-                    let fields: Vec<_> = line.split('\0').collect();
-                    if fields.len() == 4
-                        && fields[1].is_empty()
-                        && (fields[0].starts_with("refs/heads/")
-                            || fields[0].starts_with("refs/remotes/"))
-                    {
-                        roots.push(fields[3].to_string());
-                    }
-                }
+                roots.extend(branch_tips.map(|(_, tip)| tip.to_owned()));
                 if let Some(head) = &head {
                     roots.push(head.clone());
                 }
@@ -533,8 +597,10 @@ impl Git {
         history_key.push(0);
         history_key.extend_from_slice(&refs_digest);
         history_key.extend_from_slice(format!("{history_scope:?}").as_bytes());
-        let history_pending =
-            !update_history && previous.is_some_and(|repo| repo.history_key != history_key);
+        let history_pending = !update_history
+            && previous.is_some_and(|repo| {
+                repo.history_scope == history_scope && repo.history_key != history_key
+            });
         let unchanged_history =
             previous.filter(|repo| history_pending || repo.history_key == history_key);
         if history_pending {
@@ -545,20 +611,15 @@ impl Git {
         let commits = if let Some(previous) = unchanged_history {
             previous.commits.clone()
         } else if !roots.is_empty() {
-            let mut args: Vec<String> = [
-                "log",
-                "-z",
-                "--date=format-local:%Y-%m-%d %H:%M",
-                "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%P%x00%D",
-                "--topo-order",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect();
-            args.push(format!("--max-count={initial_limit}"));
-            args.extend(roots.clone());
-            args.push("--".into());
-            let log = self.run(Some(&root), args).await?;
+            let log = self
+                .run_with_input(
+                    Some(&root),
+                    history::log_args(&format!("--max-count={initial_limit}")),
+                    Some(&roots),
+                    |status, _| status.success(),
+                    |stdout| read_limited(stdout, 8 * 1024 * 1024),
+                )
+                .await?;
             Arc::new(History::new(parse_log(&log)))
         } else {
             Arc::new(History::new(Vec::new()))
@@ -595,14 +656,7 @@ impl Git {
         let graph_width = unchanged_history
             .map(|repo| repo.graph_width)
             .unwrap_or_else(|| graph.iter().map(|row| row.width).max().unwrap_or(1));
-        let mut operation_states = operation_states(&git_dir);
-        let conflicts = changes
-            .iter()
-            .filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD")
-            .count();
-        if conflicts > 0 {
-            operation_states.push(LocalizedText::new(|l| l.conflicts(conflicts)));
-        }
+        let operation_states = operation_states(&git_dir, &changes);
 
         Ok(Repository {
             root,
@@ -793,7 +847,7 @@ impl Git {
     ) -> Result<String> {
         let output = match target {
             DiffTarget::Commit(id) => {
-                self.run(
+                self.run_with_stdout(
                     Some(root),
                     [
                         "-c",
@@ -810,6 +864,8 @@ impl Git {
                     .map(OsStr::new)
                     .into_iter()
                     .chain([file.path.to_os_str()?]),
+                    |status, _| status.success(),
+                    read_diff,
                 )
                 .await?
             }
@@ -834,14 +890,14 @@ impl Git {
                 if let Some(original) = &file.original_path {
                     args.push(original.to_os_str()?.to_owned());
                 }
-                self.run(Some(root), args).await?
+                self.run_with_stdout(Some(root), args, |status, _| status.success(), read_diff)
+                    .await?
             }
         };
-        anyhow::ensure!(
-            output.len() <= DIFF_LIMIT,
-            LocalizedText::new(Locale::diff_too_large)
-        );
-        Ok(String::from_utf8_lossy(&output).into())
+        Ok(match String::from_utf8(output) {
+            Ok(text) => text,
+            Err(invalid) => String::from_utf8_lossy(invalid.as_bytes()).into_owned(),
+        })
     }
 
     async fn worktree_base(&self, root: &Path, head: Option<&str>) -> Result<String> {
@@ -866,6 +922,19 @@ async fn drain_capped(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
         let keep = count.min((64 * 1024_usize).saturating_sub(output.len()));
         output.extend_from_slice(&buffer[..keep]);
     }
+}
+
+async fn read_diff(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(DIFF_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    anyhow::ensure!(
+        bytes.len() <= DIFF_LIMIT,
+        LocalizedText::new(Locale::diff_too_large)
+    );
+    Ok(bytes)
 }
 
 async fn read_limited(reader: impl AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>> {
@@ -910,8 +979,8 @@ async fn read_refs(reader: impl AsyncRead + Unpin) -> Result<(Vec<u8>, [u8; 32])
     Ok((branches, digest.finalize().into()))
 }
 
-fn operation_states(git_dir: &Path) -> Vec<LocalizedText> {
-    [
+fn operation_states(git_dir: &Path, changes: &[ChangedFile]) -> Vec<LocalizedText> {
+    let mut operations: Vec<_> = [
         ("MERGE_HEAD", Locale::merging as fn(Locale) -> &'static str),
         ("rebase-merge", Locale::rebasing),
         ("rebase-apply", Locale::applying_patch),
@@ -922,7 +991,15 @@ fn operation_states(git_dir: &Path) -> Vec<LocalizedText> {
     .into_iter()
     .filter(|(marker, _)| git_dir.join(marker).exists())
     .map(|(_, label)| LocalizedText::new(label))
-    .collect()
+    .collect();
+    let conflicts = changes
+        .iter()
+        .filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD")
+        .count();
+    if conflicts > 0 {
+        operations.push(LocalizedText::new(|l| l.conflicts(conflicts)));
+    }
+    operations
 }
 
 fn parse_log(bytes: &[u8]) -> Vec<Commit> {
@@ -1308,9 +1385,10 @@ mod tests {
             assert!(!patch_b.contains("first file"));
             assert!(patch_b.contains("+second file"));
             assert_eq!(
-                gpui_kit::component::diff::DiffFile::parse(&patch_a)
-                    .unwrap()
-                    .len(),
+                patch_a
+                    .lines()
+                    .filter(|line| line.starts_with("diff --git "))
+                    .count(),
                 1
             );
             std::fs::write(root.join("b.txt"), "changed second file\n").unwrap();

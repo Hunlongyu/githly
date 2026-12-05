@@ -1,0 +1,11 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -98,7 +98,5 @@
+         .clone()
+         .unwrap_or_else(|| {
+-            vec![nsh_base::registry_of([
+-                nsh_base::parts::core as nsh_base::parts::Part
+-            ])]
++            vec![nsh_base::registry_of([])]
+         })
+ }

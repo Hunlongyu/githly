@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.1.13 · 2026-12-05
+
+- Windows 版迁移到原生 Rust 和 NSH 0.8.1。保留自定义标题栏和图标操作，使用内置 DiffView 对比文本、Image 对比图片。支持 Windows 10 1809 及更高版本。
+- 修复分支较多时「全部分支」历史打不开的问题。现在可以从标题栏的最近项目菜单直接切换仓库。
+- 仓库空闲时降低刷新频率，大型文本差异按页显示。快速切换图片时跳过过期的预览请求，减少重复解码。
+- Windows 单文件版裁剪了未用的 NSH 控件，支持原位自动更新。旧版便携 ZIP 和安装版也可以通过应用内更新升级。
+
+**English**
+
+- Migrated the Windows UI to native Rust and NSH 0.8.1. The custom title bar and icon controls are retained. Text and image comparisons use the built-in DiffView and Image components. Windows 10 version 1809 or later is required.
+- Fixed All Branches history in repositories with many branches. Selecting a recent project in the title bar now switches directly to that repository.
+- Idle repositories refresh less often, large text diffs open in pages, and switching images skips stale preview requests to avoid repeated decoding.
+- The standalone Windows executable omits unused NSH controls and can update itself in place. Existing portable ZIP and installer builds can upgrade through their in-app updater.
+
 ## v0.1.12 · 2026-11-13
 
 - 升级 GPUI Kit 至 0.9.1、默认 GPUI 后端至 0.3.12，带入输入、文本渲染、滚动和动效修复；保留双栏 Diff 布局、文本选择和分段控件的本地补丁。

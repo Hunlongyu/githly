@@ -10,8 +10,8 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    pub fn status_label(&self) -> String {
-        match (&self.status, self.locked) {
+    pub fn status_label(&self, changes: Option<&LocalizedText>) -> String {
+        match (self.status.as_ref().or(changes), self.locked) {
             (Some(status), true) => format!("{} · {status}", messages().locked()),
             (Some(status), false) => status.to_string(),
             (None, true) => messages().locked().into(),
@@ -21,7 +21,7 @@ impl Worktree {
 }
 
 impl Git {
-    pub(super) async fn worktree_entries(&self, root: &Path) -> Result<Vec<Worktree>> {
+    pub async fn worktree_entries(&self, root: &Path) -> Result<Vec<Worktree>> {
         let output = self
             .run(Some(root), ["worktree", "list", "--porcelain", "-z"])
             .await?;
@@ -57,34 +57,24 @@ impl Git {
         Ok(entries)
     }
 
-    pub async fn worktrees(&self, root: &Path) -> Result<Vec<Worktree>> {
-        let mut entries = self.worktree_entries(root).await?;
-        use futures_util::stream::{self, StreamExt};
-        // Preserve Git's menu order while at most four worktrees run status.
-        let available = entries.iter_mut().filter(|entry| entry.available).take(64);
-        stream::iter(available)
-            .for_each_concurrent(4, |entry| async move {
-                entry.status = Some(
-                    match self
-                        .run(
-                            Some(&entry.path),
-                            ["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
-                        )
-                        .await
-                    {
-                        Ok(output) => {
-                            let count = parse_status(&output).len();
-                            if count == 0 {
-                                LocalizedText::new(Locale::clean_worktree)
-                            } else {
-                                LocalizedText::new(|l| l.worktree_changes(count))
-                            }
-                        }
-                        Err(error) => LocalizedText::with_error(error, |l, e| l.unreadable(e)),
-                    },
-                );
-            })
-            .await;
-        Ok(entries)
+    pub async fn worktree_status(&self, path: &Path) -> LocalizedText {
+        match self
+            .run(
+                Some(path),
+                ["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+            )
+            .await
+        {
+            Ok(output) => Self::worktree_change_count(parse_status(&output).len()),
+            Err(error) => LocalizedText::with_error(error, |l, e| l.unreadable(e)),
+        }
+    }
+
+    pub fn worktree_change_count(count: usize) -> LocalizedText {
+        if count == 0 {
+            LocalizedText::new(Locale::clean_worktree)
+        } else {
+            LocalizedText::new(|l| l.worktree_changes(count))
+        }
     }
 }
