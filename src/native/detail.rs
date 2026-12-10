@@ -483,8 +483,8 @@ impl Detail {
 
     fn file_list(self) -> impl IntoElement {
         let colors = theme();
-        let list = element_ref();
-        virtual_list(
+        let list_ref = element_ref();
+        list(
             move || self.files.with(|files| files.len()),
             move |at| {
                 let file = computed(move || {
@@ -504,7 +504,7 @@ impl Detail {
                         ))
                     })
                     .on_press(move || {
-                        list.focus();
+                        list_ref.focus();
                         self.select(at.index());
                     })
                     .w_full()
@@ -530,21 +530,9 @@ impl Detail {
                         }
                     })
                     .hover(|s| s.bg(theme().accent))
-                    .child(
-                        text(move || {
-                            file.with(|(status, _)| {
-                                if status == "??" { "U" } else { status.trim() }.to_owned()
-                            })
-                        })
-                        .w(px(22.))
-                        .flex_shrink_0()
-                        .text_center()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || {
-                            file.with(|(status, _)| super::workbench::status_color(status))
-                        }),
-                    )
+                    .child(super::workbench::file_status_badge(move || {
+                        file.with(|(status, _)| status.clone())
+                    }))
                     .child(
                         view()
                             .flex_1()
@@ -583,7 +571,7 @@ impl Detail {
         .h_full()
         .border_r_1()
         .border_color(colors.border)
-        .element_ref(&list)
+        .element_ref(&list_ref)
         .focusable(true)
         .on_key_down(move |event: &KeyEvent| {
             let Some(current) = self.selected.get_untracked() else {
@@ -601,7 +589,7 @@ impl Detail {
             };
             if index != current {
                 self.select(index);
-                list.scroll_to_index(index as u32, percentage(0.5), px(0.), false);
+                list_ref.scroll_to_index(index as u32, percentage(0.5), px(0.), false);
             }
         })
     }
@@ -1102,6 +1090,16 @@ mod tests {
             ImageSide::Error(_)
         ));
         assert!(matches!(image_side(Ok(None), &path), ImageSide::Missing));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn svg_preview_renders_text_with_the_windows_system_font() {
+        let document = br#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32">
+            <text x="2" y="24" font-family="Segoe UI" font-size="20">Git</text>
+        </svg>"#;
+        let (preview, _, _) = decode_svg(document, 1600).unwrap();
+        assert!(preview.pixels().any(|pixel| pixel.0[3] > 0));
     }
 
     #[test]

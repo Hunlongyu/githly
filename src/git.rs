@@ -979,6 +979,10 @@ async fn read_refs(reader: impl AsyncRead + Unpin) -> Result<(Vec<u8>, [u8; 32])
     Ok((branches, digest.finalize().into()))
 }
 
+pub fn is_conflict_status(status: &str) -> bool {
+    status.contains('U') || matches!(status, "AA" | "DD")
+}
+
 fn operation_states(git_dir: &Path, changes: &[ChangedFile]) -> Vec<LocalizedText> {
     let mut operations: Vec<_> = [
         ("MERGE_HEAD", Locale::merging as fn(Locale) -> &'static str),
@@ -994,7 +998,7 @@ fn operation_states(git_dir: &Path, changes: &[ChangedFile]) -> Vec<LocalizedTex
     .collect();
     let conflicts = changes
         .iter()
-        .filter(|file| file.status.contains('U') || file.status == "AA" || file.status == "DD")
+        .filter(|file| is_conflict_status(&file.status))
         .count();
     if conflicts > 0 {
         operations.push(LocalizedText::new(|l| l.conflicts(conflicts)));

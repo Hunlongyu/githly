@@ -12,18 +12,19 @@ try {
     $metadata = cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc @offlineArgs
     if ($LASTEXITCODE) { throw 'Could not resolve the locked Windows dependencies.' }
     $packages = ($metadata | ConvertFrom-Json).packages
+    $nshVersion = '0.9.0'
     $crates = @(
         @{
             name = 'nsh-platform-windows'; file = 'src/app.rs'
-            original = '3a59f6690e3a277629c21fd65d2f80157c99bcef79f7fedcd91b58896db40c40'
-            patched = 'd91eb5712e47679568af3a7758c5bf9aad4b3c6a8b31da699f13c9aef3d2f24e'
-            checksum = '76fed6ee6b77aa72449c53a35898278e17a16a913e012b045fee2fcd3c259b87'
+            original = '546a8c8b409f0054dc448b5ee122b7f7ebe37e3e79e8069931dca5c7d1e14ec3'
+            patched = '91dce8585d9ce8d3b839252607f88c11e67e2a10ee594defc99652f73cd0d215'
+            checksum = 'cc4854f4c7d23fa6d0633adafcb60abbeeb3c626470ae142f008a3dc2018c999'
         }
         @{
             name = 'nsh-engine'; file = 'src/lib.rs'
-            original = '685b325cf08d0a80bfb95ff0b0fbe3295badcbae4ea71b4e960b0d70e96ccb11'
-            patched = 'a554cca7ad51c35ed2344b7e30dcf0c7c6f7c3dfcbee0867bf00f67253130ee3'
-            checksum = 'aea589dc4582b5fee191295d276443af28f0175584bcf0165bc05dd1aa782c9e'
+            original = '9e79e87b6cdbf81814cd942c36df2ba4fc9b65ceb063c442b5b24ff0a1316b5e'
+            patched = '6ac3f4cbc0327cbb23e021fce1068f707a8d2cb947f44b0bc45e5cac195e26a9'
+            checksum = '519774552341f7d9a400e0d23448dd8af9f888209a1e91c884a80f0550979aa7'
         }
     )
     $cache = [IO.Directory]::CreateDirectory((Join-Path $projectRoot 'target/nsh-host')).FullName
@@ -32,11 +33,11 @@ try {
     foreach ($crate in $crates) {
         $name = $crate.name
         $package = @($packages | Where-Object { $_.name -eq $name })
-        if ($package.Count -ne 1 -or $package[0].version -ne '0.8.1' -or $package[0].source -notlike 'registry+*') {
+        if ($package.Count -ne 1 -or $package[0].version -ne $nshVersion -or $package[0].source -notlike 'registry+*') {
             throw "Review the Githly patch for the new $name dependency."
         }
         $source = Split-Path -LiteralPath $package[0].manifest_path
-        $directory = Join-Path $cache ("$name-0.8.1-" + $crate.patched.Substring(0, 12))
+        $directory = Join-Path $cache ("$name-$nshVersion-" + $crate.patched.Substring(0, 12))
         if (!(Test-Path -LiteralPath $directory)) {
             if ((Get-FileHash -LiteralPath (Join-Path $source $crate.file)).Hash -ne $crate.original) {
                 throw "The original $name source differs from the pinned release."
@@ -65,7 +66,7 @@ try {
         }
         $cargoConfig += '--config', ("patch.crates-io.$name.path=" + (ConvertTo-Json $directory.Replace('\', '/') -Compress))
         # Local packages retain every dependency but have no registry source or checksum.
-        $entry = '(?m)^(name = "{0}"\r?\nversion = "0\.8\.1"\r?\n)source = "registry\+https://github\.com/rust-lang/crates\.io-index"\r?\nchecksum = "{1}"\r?\n' -f [regex]::Escape($name), $crate.checksum
+        $entry = '(?m)^(name = "{0}"\r?\nversion = "{1}"\r?\n)source = "registry\+https://github\.com/rust-lang/crates\.io-index"\r?\nchecksum = "{2}"\r?\n' -f [regex]::Escape($name), [regex]::Escape($nshVersion), $crate.checksum
         if ([regex]::Matches($localLock, $entry).Count -ne 1) { throw "Unexpected $name in Cargo.lock." }
         $localLock = [regex]::Replace($localLock, $entry, '$1')
     }

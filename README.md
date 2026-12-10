@@ -27,6 +27,6 @@ Drag a repository folder into the window or press `Ctrl+O` to open it.
 
 ## Build from source
 
-The desktop UI uses Rust and NSH 0.8.1. Install Visual Studio C++ Build Tools and the Windows SDK. Clone the repository and run `cargo run --locked` from its root. Run `./scripts/build-windows.ps1 -Mode Test` for the Windows tests, including headless NSH interaction tests. Build the portable executable with `./scripts/build-windows.ps1`. [Windows build workflow](.github/workflows/windows.yml)
+The desktop UI uses Rust and NSH 0.9.0. Install Visual Studio C++ Build Tools and the Windows SDK. Clone the repository and run `cargo run --locked` from its root. Run `./scripts/build-windows.ps1 -Mode Test` for the Windows tests, including headless NSH interaction tests. Build the portable executable with `./scripts/build-windows.ps1`. [Windows build workflow](.github/workflows/windows.yml)
 
 [Settings](docs/native-development.md#配置) · [Development notes](docs/native-development.md) · [Packaging and releases](docs/releases.md)

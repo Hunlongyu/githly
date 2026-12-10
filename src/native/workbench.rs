@@ -17,7 +17,7 @@ use std::{
 
 mod layout;
 mod lists;
-pub(super) use lists::status_color;
+pub(super) use lists::file_status_badge;
 #[cfg(test)]
 mod tests;
 

@@ -107,29 +107,25 @@ fn icon_button(
     tip: impl Into<String>,
     icon: impl IntoElement,
     press: impl Fn() + 'static,
-) -> View {
-    row()
-        .window_drag(false)
+) -> nsh_base::ButtonElement {
+    button()
+        .accessibility_label(label.into())
         .tooltip(hint(hint_text(tip)))
-        .child(
-            button()
-                .accessibility_label(label.into())
-                .size(px(28.))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .hover(|s| s.bg(theme().accent))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(theme().ring))
-                .on_press(press)
-                .child(icon),
-        )
+        .size(px(28.))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|s| s.bg(theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(theme().ring))
+        .on_press(press)
+        .child(icon)
 }
 
 pub(super) fn toolbar_icon(
     label: impl Into<String>,
     which: Icon,
     press: impl Fn() + 'static,
-) -> View {
+) -> nsh_base::ButtonElement {
     let label = label.into();
     icon_button(label.clone(), label, icon(which, 14.), press)
 }
@@ -311,11 +307,7 @@ pub(super) fn view(ui: Ui) -> impl IntoElement {
                     format!(
                         "{}  {}",
                         messages().settings(),
-                        if cfg!(target_os = "macos") {
-                            "⌘,"
-                        } else {
-                            "Ctrl+,"
-                        }
+                        nsh_core::element::key_label(super::SETTINGS_SHORTCUT)
                     ),
                     icon(Icon::Settings, 16.),
                     move || ui.settings.show(),

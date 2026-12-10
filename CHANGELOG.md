@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.1.15 · 2026-12-10
+
+- 桌面界面升级至 NSH 0.9.0。分支和工作树选择菜单会随窗口宽度调整，给较长的分支名和路径留出更多空间。
+- 工作区文件树现在能正确标识空的「已跟踪的更改」和「未跟踪」分组。滚动使文件行移开时，会收起该行的路径提示，并取消尚未显示的提示。
+- Windows 单文件版裁掉了未使用的网页字体解码器和 NSH 整包更新组件。便携版和安装版都可继续在应用内下载并校验更新。便携版原位替换 EXE，安装版通过安装向导升级。
+
+**English**
+
+- Updated the desktop UI to NSH 0.9.0. The branch and worktree menus now adapt to the window width, giving longer branch names and paths more room.
+- The working tree now identifies the “Tracked changes” and “Untracked” groups as folders even when empty. Scrolling a file row away dismisses its path tooltip and cancels any pending tooltip for that row.
+- The standalone Windows executable omits unused web font decoders and NSH’s full-package updater. Both Windows editions still download and verify updates in the app. The portable edition replaces its executable in place, and the installed edition upgrades through the setup wizard.
+
 ## v0.1.14 · 2026-12-05
 
 - Windows 版迁移到原生 Rust 和 NSH 0.8.1。保留自定义标题栏和图标操作，使用内置 DiffView 对比文本、Image 对比图片。支持 Windows 10 1809 及更高版本。

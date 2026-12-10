@@ -157,7 +157,8 @@ impl Settings {
                                     .focus_visible(|s| {
                                         s.outline(px(2.)).outline_color(theme().ring)
                                     })
-                                    .child(text(done).text_size(px(13.)))
+                                    .text_size(px(13.))
+                                    .child(done)
                                     .on_press(move || self.open.set(false))
                             })),
                     )

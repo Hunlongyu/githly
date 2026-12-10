@@ -27,6 +27,6 @@ Githly 启动时会检查更新，也可以随时在「设置 → 关于」中�
 
 ## 从源码构建
 
-桌面界面使用 Rust 和 NSH 0.8.1。安装 Visual Studio C++ Build Tools 和 Windows SDK，克隆仓库后在根目录运行 `cargo run --locked`。运行 `./scripts/build-windows.ps1 -Mode Test` 可执行包含 NSH 无窗口交互测试的 Windows 测试集。使用 `./scripts/build-windows.ps1` 构建单文件便携版。[Windows 构建工作流](.github/workflows/windows.yml)
+桌面界面使用 Rust 和 NSH 0.9.0。安装 Visual Studio C++ Build Tools 和 Windows SDK，克隆仓库后在根目录运行 `cargo run --locked`。运行 `./scripts/build-windows.ps1 -Mode Test` 可执行包含 NSH 无窗口交互测试的 Windows 测试集。使用 `./scripts/build-windows.ps1` 构建单文件便携版。[Windows 构建工作流](.github/workflows/windows.yml)
 
 [配置](docs/native-development.md#配置) · [开发文档](docs/native-development.md) · [打包与发布](docs/releases.md)

@@ -47,8 +47,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Release executable.' }
           if ($imports -match '^\s*(?:VCRUNTIME|MSVCP|CONCRT|VCOMP|UCRTBASE|api-ms-win-crt-)[\w.-]*\.dll\s*$') { throw 'The Release executable imports a dynamic C/C++ runtime.' }
           $binary = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path 'target/x86_64-pc-windows-msvc/release/githly.exe')))
-          foreach ($binding in @('nsh_base::accordion::AccordionItem', 'nsh_core::runtime::websocket::WebSocket')) {
-            if ($binary.Contains($binding, [StringComparison]::Ordinal)) { throw "Unexpected NSH registry entry in the Release executable: $binding" }
+          foreach ($marker in @(
+            'nsh_base::accordion::AccordionItem', 'nsh_core::runtime::websocket::WebSocket',
+            'the WOFF font does not decompress', 'asset:/nsh-updater.json'
+          )) {
+            if ($binary.Contains($marker, [StringComparison]::Ordinal)) { throw "Unexpected NSH code in the Release executable: $marker" }
           }
       - name: Install Inno Setup
         if: startsWith(github.ref, 'refs/tags/')

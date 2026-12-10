@@ -17,6 +17,8 @@ mod settings;
 mod title_bar;
 mod workbench;
 
+const SETTINGS_SHORTCUT: &str = "mod+,";
+
 #[cfg(windows)]
 pub(super) const TITLE_BAR_HEIGHT: f32 = title_bar::HEIGHT;
 
@@ -57,7 +59,9 @@ fn action(label: impl Into<String>, f: impl Fn() + 'static) -> impl IntoElement 
         .justify_center()
         .hover(|s| s.bg(theme().accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(theme().ring))
-        .child(text(label).text_sm().text_color(theme().foreground))
+        .text_sm()
+        .text_color(theme().foreground)
+        .child(label)
 }
 
 // A click can unmount its list row or dialog before a Git operation completes.
@@ -449,7 +453,7 @@ pub(super) fn root(startup: crate::Startup) -> impl IntoElement {
         }
     });
     element::on_key("mod+o", move |_| ui.pick(false));
-    element::on_key("mod+,", move |_| ui.settings.show());
+    element::on_key(SETTINGS_SHORTCUT, move |_| ui.settings.show());
     element::on_key("mod+f", move |_| ui.workbench.focus_history());
     element::on_key("mod+b", move |_| ui.workbench.show_branches());
     let has_repo = computed(move || ui.workbench.has_repo());

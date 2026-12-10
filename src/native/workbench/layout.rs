@@ -8,7 +8,7 @@ use nsh_base::{
     select, tab, tabs, theme, v_resizable,
 };
 
-fn selector_popup_width(maximum: f32) -> impl Fn() -> Points {
+fn selector_popup_width(maximum: f32) -> impl Fn() -> Points + Clone {
     let window_ref = nsh_core::element::desktop::current_window();
     move || {
         let width = window_ref
@@ -134,7 +134,9 @@ impl Workbench {
             })
             .margin(px(8.))
             .popup_class("bg-popover border border-border rounded-md p-1")
-            .popup_style(move |s| s.w(popup_width))
+            // Select sets the popup width to its trigger. Matching limits keep
+            // the menu wide enough for labels and inside the window on resize.
+            .popup_style(move |s| s.min_w(popup_width.clone()).max_w(popup_width))
             .item_class("text-foreground text-sm px-2 py-1 focus:bg-accent selected:bg-muted")
             .render_item(|entry: &nsh_base::SelectEntry| text(entry.title.clone()).truncate())
             .group_class("text-muted-foreground text-xs px-2")
@@ -321,7 +323,7 @@ impl Workbench {
             .offset(px(4.))
             .margin(px(8.))
             .popup_class("bg-popover border border-border rounded-md p-1")
-            .popup_style(move |s| s.w(popup_width))
+            .popup_style(move |s| s.min_w(popup_width.clone()).max_w(popup_width))
             .item_class("h-11 px-2 justify-center rounded focus:bg-accent selected:bg-muted disabled:opacity-50")
             .render_item(move |entry: &nsh_base::SelectEntry| {
                 let index = entry.index as usize;
@@ -823,12 +825,22 @@ mod worktree_tests {
         let trigger = bounds(&app, "id:worktree-selector");
         let wide = bounds(&app, &row);
         let line = bounds(&app, &path);
-        assert!(wide.size.width >= px(370.) && wide.size.width <= px(520.));
+        assert!(
+            wide.size.width >= px(370.) && wide.size.width <= px(520.),
+            "unexpected worktree row width {:?}, trigger width {:?}",
+            wide.size.width,
+            trigger.size.width
+        );
         assert!(wide.size.width > trigger.size.width * 2.);
         assert!(wide.size.height <= px(44.) && line.size.height <= px(22.));
         app.set_viewport(size(px(354.), px(500.))).unwrap();
         let narrow = bounds(&app, &row);
-        assert!(narrow.size.width < wide.size.width && narrow.size.width >= px(290.));
+        assert!(
+            narrow.size.width < wide.size.width && narrow.size.width >= px(290.),
+            "worktree row width after resizing: {:?}, previously {:?}",
+            narrow.size.width,
+            wide.size.width
+        );
         assert!(narrow.origin.x >= px(0.) && narrow.origin.x + narrow.size.width <= px(354.));
         assert!(bounds(&app, &path).size.height <= px(22.));
         app.press_key("end").unwrap();

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     config::HistoryDisplay,
-    git::{ChangedFile, Commit},
+    git::{ChangedFile, Commit, is_conflict_status},
     graph::GraphRow,
     native::{
         title_bar::{Icon, icon},
@@ -39,7 +39,7 @@ fn group_region(visible: Signal<bool>, offset: f32, height: f32) -> impl IntoEle
     cleanup(move || {
         visible.try_set(false);
     });
-    virtual_list(1_usize, move |_| view().h(px(height)))
+    list(1_usize, move |_| view().h(px(height)))
         .viewport(ListViewport::Parent)
         .estimated_item_size(px(height))
         .viewability(Viewability {
@@ -105,14 +105,26 @@ fn watch_hovered_row(hovered: Signal<Option<ElementRef>>) -> impl IntoElement {
     })
 }
 
-pub(in crate::native) fn status_color(status: &str) -> AdaptiveColor {
-    if status.contains('D') {
-        REMOVED
-    } else if status.contains('A') || status == "??" {
-        ADDED
-    } else {
-        MODIFIED
-    }
+pub(in crate::native) fn file_status_badge(
+    status: impl Fn() -> String + 'static,
+) -> impl IntoElement {
+    let mark = computed(move || {
+        let status = status();
+        match status.as_str() {
+            "??" => ('U', ADDED),
+            s if is_conflict_status(s) => ('!', REMOVED),
+            s if s.contains('D') => ('D', REMOVED),
+            s if s.contains('A') => ('A', ADDED),
+            s => (s.trim().chars().next().unwrap_or(' '), MODIFIED),
+        }
+    });
+    text(move || mark.get().0.to_string())
+        .w(px(22.))
+        .flex_shrink_0()
+        .text_center()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(12.))
+        .text_color(move || mark.get().1)
 }
 
 impl Workbench {
@@ -228,6 +240,7 @@ impl Workbench {
                     .map(|(group, items)| {
                         let label = group_label(group);
                         TreeItem::new(GROUP_IDS[group], format!("{label} {}", items.len()))
+                            .expandable(true)
                             .disabled(items.is_empty())
                             .children(items)
                     })
@@ -343,7 +356,14 @@ impl Workbench {
                     .bg(move || theme().popover)
                     .child(text(move || {
                         status.with(|s| {
-                            if s.len() == 2 && s != "??" {
+                            if s == "MM" {
+                                format!(
+                                    "{display_path}\nMM  {}",
+                                    tr("有已暂存和未暂存的修改", "Staged and unstaged changes"),
+                                )
+                            } else if is_conflict_status(s) {
+                                format!("{display_path}\n{s}  {}", tr("合并冲突", "Merge conflict"))
+                            } else if s.len() == 2 && s != "??" {
                                 format!(
                                     "{display_path}\n{}  {}",
                                     s.replace(' ', "·"),
@@ -397,17 +417,7 @@ impl Workbench {
                         }
                     })
                     .tooltip(tip)
-                    .child(
-                        text(move || {
-                            status.with(|s| if s == "??" { "U" } else { s.trim() }.to_owned())
-                        })
-                        .w(px(22.))
-                        .flex_shrink_0()
-                        .text_center()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.))
-                        .text_color(move || status.with(|s| status_color(s))),
-                    )
+                    .child(file_status_badge(move || status.get()))
                     .child(
                         view()
                             .flex_row()
@@ -661,7 +671,7 @@ impl Workbench {
             .child(when(
                 move || count.get() > 0,
                 move || {
-                    virtual_list(count, move |at| {
+                    list(count, move |at| {
                         dynamic(move || {
                             let repo = self.repository.get()?;
                             let s = repo.stashes.get(at.index())?;
@@ -779,7 +789,7 @@ impl Workbench {
                 );
             }
         });
-        let list = virtual_list(
+        let list = list(
             move || {
                 self.filtered.with(|f| match f {
                     Some(indices) => indices.len(),
@@ -1078,6 +1088,51 @@ mod tests {
         app.wait_for("text:untracked-31").unwrap();
         app.wait_for_gone("id:pinned-untracked", Duration::from_secs(4))
             .unwrap();
+        let empty_group = format!("role:treeitem[{} 0]", group_label(0));
+        app.wait_for(&empty_group).unwrap();
+        let state = app.screen().accessibility_state(&empty_group).unwrap();
+        assert!(state.disabled);
+        assert_eq!(state.expanded, Some(false));
+    }
+
+    #[test]
+    fn partially_staged_file_shows_one_m_and_keeps_both_statuses_in_its_tooltip() {
+        let (dir, git) = fixture(1);
+        let root = dir.path();
+        let path = root.join("messages.ts");
+        std::fs::write(&path, "original\n").unwrap();
+        command(&git, root, &["add", "--", "messages.ts"]);
+        command(&git, root, &["commit", "-m", "add messages"]);
+        std::fs::write(&path, "staged\n").unwrap();
+        command(&git, root, &["add", "--", "messages.ts"]);
+        std::fs::write(&path, "working tree\n").unwrap();
+
+        let props = GroupProps {
+            root: root.display().to_string(),
+            git: git.executable.display().to_string(),
+        };
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root_with::<FileGroups>(move || {
+                props.clone()
+            }));
+        config.environment.os = nsh_core::platform::Os::Windows;
+        config.viewport = size(px(300.), px(280.));
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:messages.ts").unwrap();
+        let screen = app.screen();
+        let texts = screen.texts();
+        assert!(texts.contains(&"M"));
+        assert!(!texts.contains(&"MM"));
+        let badge = screen.layout("text:M").unwrap().unwrap().bounds;
+        let filename = screen.layout("text:messages.ts").unwrap().unwrap().bounds;
+        assert!(badge.size.height <= filename.size.height);
+
+        app.hover("text:messages.ts").unwrap();
+        app.run_for(Duration::from_millis(750)).unwrap();
+        assert!(app.screen().texts().iter().any(|text| {
+            text.contains("messages.ts") && text.lines().any(|line| line.starts_with("MM "))
+        }));
     }
 
     #[test]

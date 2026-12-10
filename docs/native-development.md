@@ -1,10 +1,10 @@
 # Githly 原生开发进度
 
-当前 Cargo 版本为 0.1.14。自动 CI 和标签发布的目标是 Windows x64。
+当前 Cargo 版本为 0.1.15。自动 CI 和标签发布的目标是 Windows x64。
 
 ## 技术与构建
 
-- 固定 Rust 1.99.1 和 NSH 0.8.1。Windows 使用 MSVC，Linux 使用 GTK 4.14 或更高版本。
+- 固定 Rust 1.99.1 和 NSH 0.9.0。Windows 使用 MSVC，Linux 使用 GTK 4.14 或更高版本。
 - 系统 Git CLI，异步读取；不内置 Git，不引入 libgit2。
 - 日常使用 `cargo build` / `cargo run`。Windows 单文件发布使用 `./scripts/build-windows.ps1` 静态链接 C 运行库并裁剪 NSH 宿主注册表。
 - Cargo 使用默认 CPU 并发，没有固定 jobs 限制。
@@ -14,7 +14,40 @@
 - NSH 0.8.1 的 `nsh-base` 会编译 `markdown`。对 18,622,976 字节的 Windows Release 进行机器码一致的对照构建后，未发现 Markdown 解析器或 TextView 渲染器。DiffView 会复用文本样式并保留 Markdown 文件类型信息。该构建保留了一个由 `markdown` 实例化的通用 `Vec<(String, String)>` 析构函数，NSH 网络代码也调用它。
 - 同一静态 CRT 配置下，移除 Windows 宿主的默认控件注册后，EXE 降至 18,113,024 字节。纯 Rust 引擎再跳过 JS 模块注册后，EXE 降至 16,845,312 字节。CI 直接在发行 EXE 中检查 `AccordionItem` 和 WebSocket 模块的完整类型名，防止这些注册代码重新进入成品。
 - 文本补丁直接传给 NSH `DiffView`，启用 `editor` 以显示双栏差异、自动换行、行号和行内改动。图片对比的两侧各使用一个 `Image`，透明区域使用 `ColorSwatch` 的棋盘格。[DiffView](https://nsh.dev/elements/diff-view/) · [Image](https://nsh.dev/elements/image/)
-- 工作区的分组文件使用 `Tree`，提交历史和详情文件使用 `virtual_list`，可拖动分栏使用 `ResizablePanel`。设置使用 `Dialog`、`Tabs`、`RadioGroup` 和 `Switch`。提交关系图按可见行绘制 Git 父子关系。发行包携带 [NSH 许可证](../assets/licenses/NSH-LICENSE-APACHE)。
+- 工作区的分组文件使用 `Tree`，提交历史和详情文件使用 `list`，可拖动分栏使用 `ResizablePanel`。设置使用 `Dialog`、`Tabs`、`RadioGroup` 和 `Switch`。提交关系图按可见行绘制 Git 父子关系。发行包携带 [NSH 许可证](../assets/licenses/NSH-LICENSE-APACHE)。
+
+### NSH 0.9 升级后的组件分工
+
+| 功能 | 使用的上游能力 | Githly 负责的部分 |
+| --- | --- | --- |
+| 标题栏和工具栏 | 图标按钮直接承载 `Tooltip` 和无障碍名称，普通 `Button` 直接接收文字。设置提示通过 `key_label` 显示当前平台的组合键 | 按钮的图标、文案和动作 |
+| 分支和工作树选择器 | `Select` 负责打开菜单、选中状态和键盘导航 | 新版弹层默认与触发按钮同宽。应用按窗口可用空间设置弹层的最小和最大宽度，给分支名和工作树路径留出空间 |
+| 工作区文件树 | `TreeItem::expandable` 将空分组标记为文件夹，`Tooltip` 显示文件路径 | 已跟踪和未跟踪标题按滚动位置同时吸附。行移出或在静止指针下移动时，取消已打开及等待中的路径提示 |
+| 提交历史 | Rust `list()` 按可见行挂载内容并报告视口变化 | 按 Git 父子关系排列图线，分批读取提交，按提交 ID 恢复选择 |
+| 大型文本 Diff | `DiffView` 负责双栏布局、词级高亮和差异块导航 | 按差异块和字节预算分页，单个超大差异块使用可选择的统一文本 |
+| 图片 Diff | `Image` 显示解码后的 RGBA，`ColorSwatch` 提供透明背景 | 限制 Git 对象读取量、解码尺寸与内存，再生成预览。WebP 由 `image/webp` 解码 |
+| 应用更新 | `nsh-updater` 选择版本并校验长度与 SHA-256，Windows 使用 NSH 的网络客户端 | 核对官方资产地址，处理镜像回退，区分单文件与 Inno 安装。网络引擎要求 `ureq ~3.5.2`，与应用共用该版本以启用 Windows 系统代理 |
+
+大补丁仍需分页，因为软换行时 DiffView 会计算所有逻辑行的高度。文件树继续处理整行提示，因为 NSH 的滚动取消逻辑只覆盖文本片段上的提示。[DiffView 行高计算](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-base/src/diff/controller.rs#L310-L355) · [滚动时的提示处理](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-core/src/core/overlay.rs#L1794-L1825)
+
+### Windows x64 发行体积
+
+以下均为静态 CRT、fat LTO 的独立 EXE，按文件的实际字节数比较。第一行取已发布的 v0.1.14，其余三行在同一台 Windows 机器上用 Rust 1.99.1 构建，测量期间应用版本号固定为 0.1.14。
+
+| 构建 | EXE 字节数 | 较上一行 |
+| --- | ---: | ---: |
+| 已发布的 NSH 0.8.1 版 | 16,858,112 | — |
+| NSH 0.9.0 升级后 | 17,715,712 | +837.5 KiB |
+| 关闭 WOFF/WOFF2 解码器 | 17,452,544 | −257 KiB |
+| 再跳过 NSH 整包更新宿主 | 17,434,112 | −18 KiB |
+
+升级时机器码段增加 679.5 KiB，只读数据增加 133.5 KiB，异常展开表增加 23.5 KiB。Githly 的 PNG 标志和主题保持相同，NSH 内置菜单翻译增长约 6.1 KiB。裁剪后收回原增量的 32.8%，只读数据段比旧版小 23 KiB。
+
+按两版源码、各自锁文件和 Windows 发行补丁在同机重新链接，用 MAP 与 PDB 对照实际保留的代码。裁剪前的两次重建相差 688.4 KiB 机器码，按链接后的符号归属，NSH 占 523.0 KiB（76%）。其中 `nsh-core` 增加 407.0 KiB，集中在核心状态、布局与元素实现，Windows 宿主增加 116.2 KiB，`nsh-base` 控件库减少 14.3 KiB。fat LTO 会内联并合并泛型代码，旧版重建的机器码段与已发布文件相差约 8.7 KiB，因此这些数字用于定位主要来源。
+
+Windows 界面使用系统字体，SVG 预览也会为文字加载系统字体。启用 `nsh-core/woff-gate` 后，发行 EXE 移除了 WOFF/WOFF2 解码代码和两版都有的 122,784 字节 Brotli 字典。更新方面，Githly 仍使用 `nsh-updater` 校验清单和下载，配合自己的便携版和 Inno 安装流程。CI 检查发行 EXE 中的解码器和整包更新宿主特征字符串。[NSH 字体解码开关](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-core/src/text/woff.rs#L10-L22) · [发布与更新](releases.md)
+
+上游的 Rust API 改名、组件特性和测试行为见 [NSH 0.9.0 发布说明](https://github.com/longbridge/nsh/releases/tag/v0.9.0)。Windows 宿主的裁剪和更新包的安装条件见[发布与更新](releases.md)。
 
 ## 已实现
 
@@ -56,6 +89,8 @@ cargo test --locked -- --test-threads=1
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 ```
+
+2026-12-10 在 Windows x64 验证 NSH 0.9.0。默认构建和带发行补丁的构建各通过 81 项常规测试，覆盖标题栏按钮、空文件分组、滚动提示、宽窄窗口的工作树菜单以及便携版原位更新。另行运行的历史压力测试通过了 19,685 和 100,000 条提交的完整顺序比对。格式检查和 Clippy 通过，Debug 原生窗口可打开仓库并正常退出。裁剪前的静态 Release 为 17,715,712 字节，通过动态 C/C++ 运行库导入和两项注册代码的检查。本轮验证平台为 Windows。
 
 2026-12-05 的 NSH 迁移已在 Windows 上运行设置与更新的无窗口组件测试，覆盖对话框、即时切换语言、历史显示开关、更新说明和下载进度。使用 Debug 可执行文件在临时目录运行 Windows 打包脚本，核对了 ZIP 注释中的 NSH 许可证以及安装版、便携版两份更新清单的字节数和 SHA-256。以下记录来自迁移前的版本。
 

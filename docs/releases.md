@@ -12,7 +12,7 @@
 
 构建脚本为 x64 MSVC 目标及其原生依赖启用 `+crt-static`，生成 `target/x86_64-pc-windows-msvc/release/githly.exe`。CI 用 MSVC 的 `dumpbin /DEPENDENTS` 检查 EXE 的运行库导入。[Rust C 运行库链接说明](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
 
-Githly 直接用 Rust 类型构造控件。脚本在 `target/nsh-host` 中复用 NSH 0.8.1 的两处源码补丁。Windows 宿主将按名称注册基础控件的回退改为空注册表。引擎在启用 `js-core` 时注册 JavaScript 绑定，纯 Rust 构建仅合并宿主提供的 UI 注册表。脚本校验修改前后的源码散列，从项目锁文件派生本地补丁的锁文件。Windows 测试使用相同补丁，可运行 `./scripts/build-windows.ps1 -Mode Test`。本机已缓存依赖时可加 `-Offline`。[NSH 0.8.1 宿主注册表](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-platform-windows/src/app.rs#L90-L104) · [NSH 引擎注册点](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-engine/src/lib.rs#L2576-L2583)
+Githly 直接用 Rust 类型构造控件。NSH 0.9.0 的 Windows 宿主仍引用基础控件注册表，引擎也会在创建或扩展 UI 注册表时链接 JavaScript 绑定。Windows 发布脚本保留两处补丁，将宿主回退改为空注册表，并使引擎仅在启用 `js-core` 时注册这些绑定。脚本校验修改前后的源码散列，从项目锁文件派生本地补丁的锁文件，缓存在 `target/nsh-host`。运行 `./scripts/build-windows.ps1 -Mode Test` 可用相同补丁执行 Windows 测试。本机已缓存依赖时可加 `-Offline`。[NSH 0.9.0 宿主注册表](https://github.com/longbridge/nsh/blob/82eb033376f57ece6285371e779718a2fc0be2a5/crates/nsh-platform-windows/src/app.rs#L90-L104) · [NSH 引擎注册点](https://github.com/longbridge/nsh/blob/82eb033376f57ece6285371e779718a2fc0be2a5/crates/nsh-engine/src/lib.rs#L2915-L2923)
 
 打包脚本先增量构建 Windows Release，再将 EXE 复制到 `dist/release` 并生成便携版更新文件。传入 `-Executable` 会直接打包指定的文件。要包含安装包，先运行 `./scripts/install-inno.ps1`，再运行 `./scripts/package.ps1`。安装编译器脚本会校验官方 Inno Setup 6.7.4 的 SHA-256、Windows 签名和发布者，再解压到 `target/tools`。也可使用 PATH 中已有的 Inno Setup 6。
 
@@ -44,7 +44,7 @@ Githly 直接用 Rust 类型构造控件。脚本在 `target/nsh-host` 中复用
 
 Windows 通过 NSH 的原生 Rust 网络接口 `nsh_engine::net` 获取清单并分块下载更新包。该接口使用 ureq 和 rustls，由 Windows 校验服务器证书。网络组件优先读取代理环境变量，也支持 Windows 设置中手动填写的单一代理地址。使用 PAC/WPAD 的环境可以通过 `HTTPS_PROXY` 指定代理，用 `NO_PROXY` 指定直连主机。更新请求逐次检查重定向地址，只接受 HTTPS。
 
-NSH 0.8.1 的内置安装流程把 Windows 应用目录作为更新单位，下载前会核对 EXE 旁的 `nsh/app.json` 和 `nsh/assets/nsh-updater.json`。Githly 的便携版允许用户将 EXE 放在任意目录，因此通过 `nsh-updater` 验证版本、大小和 SHA-256 后，仅替换正在运行的 EXE。安装版使用同一套校验，再交给 Inno Setup 升级。[NSH 原生 Rust 更新说明](https://nsh.dev/docs/app-updates/#rust-apps)
+NSH 0.9.0 的内置安装流程把 Windows 应用目录作为更新单位，下载前会核对 EXE 旁的 `nsh/app.json` 和 `nsh/assets/nsh-updater.json`。Githly 的 Windows 发行补丁跳过该更新宿主的注册。便携版通过 `nsh-updater` 验证版本、大小和 SHA-256 后，仅替换正在运行的 EXE。安装版使用同一套校验，再交给 Inno Setup 升级。[NSH 原生 Rust 更新说明](https://nsh.dev/docs/app-updates/#rust-apps)
 
 ## 当前验收边界
 
@@ -52,6 +52,6 @@ NSH 0.8.1 的内置安装流程把 Windows 应用目录作为更新单位，下�
 
 当前使用 GitHub 的 HTTPS 元数据和 SHA-256 校验更新包。代码签名和独立清单签名仍待实现。
 
-更新协议、网络实现和代理变量可查阅对应版本的文档与源码。[nsh-updater 0.8.1](https://docs.rs/nsh-updater/0.8.1/nsh_updater/) · [NSH 0.8.1 原生网络实现](https://github.com/longbridge/nsh/blob/98b97b1cca7ee1a316e22747458d11c112b44c47/crates/nsh-engine/src/net.rs) · [ureq 3.5.2 代理设置](https://docs.rs/ureq/3.5.2/ureq/struct.Proxy.html#method.try_from_env)
+更新协议、网络实现和代理变量可查阅对应版本的文档与源码。[nsh-updater 0.9.0](https://docs.rs/nsh-updater/0.9.0/nsh_updater/) · [NSH 0.9.0 原生网络实现](https://github.com/longbridge/nsh/blob/82eb033376f57ece6285371e779718a2fc0be2a5/crates/nsh-engine/src/net.rs) · [ureq 3.5.2 代理设置](https://docs.rs/ureq/3.5.2/ureq/struct.Proxy.html#method.try_from_env)
 
 Windows 安装器的版本和命令行参数见官方文档。[Inno Setup 官方下载](https://jrsoftware.org/isdl.php) · [安装命令行参数](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)
