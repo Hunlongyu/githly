@@ -501,16 +501,22 @@ pub(super) fn root(startup: crate::Startup) -> impl IntoElement {
             ui.project_content()
         }))
         .child(ui.settings.view(ui))
-        .child(dynamic(move || {
+        .child(ui.notice_view())
+}
+
+impl Ui {
+    fn notice_view(self) -> impl IntoElement {
+        dynamic(move || {
             let mut slot = view().absolute().bottom(px(16.)).right(px(16.));
-            if let Some(message) = ui.message.get() {
-                let motion = ui.config.with_untracked(|c| match c.motion {
+            if let Some(message) = self.message.get() {
+                let motion = self.config.with_untracked(|c| match c.motion {
                     MotionPreference::System => !element::reduce_motion(),
                     MotionPreference::Subtle => true,
                     MotionPreference::Off => false,
                 });
+                let dismiss = move || self.message.set(None);
                 let mut notification = toast()
-                    .on_dismiss_request(move || ui.message.set(None))
+                    .on_dismiss_request(dismiss)
                     .max_w(px(480.))
                     .flex_row()
                     .items_center()
@@ -530,12 +536,45 @@ pub(super) fn root(startup: crate::Startup) -> impl IntoElement {
                 }
                 slot = slot.child(
                     notification
-                        .child(text(message).text_sm())
-                        .child(action(tr("关闭", "Dismiss"), move || {
-                            ui.message.set(None)
-                        })),
+                        .child(text(message).text_sm().flex_shrink(1.))
+                        .child(action(tr("关闭", "Dismiss"), dismiss)),
                 );
             }
             slot
-        }))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    const MESSAGE: &str = "Could not read worktrees: Could not start Git: The directory name is invalid. (os error 267)";
+
+    #[component]
+    fn NoticeWindow() -> impl IntoElement {
+        let ui = test_ui();
+        ui.notice(MESSAGE.to_owned());
+        view().flex_1().child(ui.notice_view())
+    }
+
+    #[test]
+    fn long_notice_keeps_dismiss_button_inside() {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<NoticeWindow>());
+        config.viewport = size(px(900.), px(600.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("role:alert").unwrap();
+        let bounds = |selector: &str| app.screen().layout(selector).unwrap().unwrap().bounds;
+        let notice = bounds("role:alert");
+        let message = bounds(&format!("text:{MESSAGE}"));
+        let dismiss = bounds("role:button");
+        assert!(message.size.height > dismiss.size.height);
+        assert!(message.right() < dismiss.origin.x);
+        assert!(dismiss.right() + px(12.) <= notice.right());
+        app.press("role:button").unwrap();
+        app.wait_for_gone("role:alert", Duration::from_secs(4))
+            .unwrap();
+    }
 }
