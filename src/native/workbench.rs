@@ -1,17 +1,15 @@
 use super::{ActiveRead, Ui, worker};
 use crate::git::{
-    DiffTarget, Git, HistoryScope, HistoryStream, LineStatistics, Repository, Worktree,
+    Commit, DiffTarget, Git, History, HistoryScope, HistoryStream, LineStatistics, Repository,
+    Worktree,
 };
 use crate::i18n::{LocalizedText, messages};
 use futures_util::future::{AbortHandle, Abortable};
-use nsh_core::prelude::*;
+use nsh_core::{element::async_computed, prelude::*};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -23,6 +21,55 @@ mod tests;
 
 const COMMIT_ROW_HEIGHT: f32 = 32.;
 const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+// Worktree refreshes reuse the same commit history. Compare its identity
+// without walking every loaded commit on the UI thread.
+#[derive(Clone)]
+struct SearchHistory(Arc<History<Commit>>);
+
+impl PartialEq for SearchHistory {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn history_matches(
+    repository: Signal<Option<Arc<Repository>>>,
+    query: Signal<String>,
+) -> Resource<Arc<Vec<usize>>, ()> {
+    let history = computed(move || {
+        repository.with(|repo| repo.as_ref().map(|r| SearchHistory(r.commits.clone())))
+    });
+    async_computed(move || {
+        let query = query.with(|q| q.to_lowercase());
+        let history = (!query.is_empty()).then(|| history.get()).flatten();
+        async move {
+            let Some(SearchHistory(history)) = history else {
+                return Ok(Arc::default());
+            };
+            async_io::Timer::after(Duration::from_millis(130)).await;
+            // Cancelling the resource also stops a scan already on a worker.
+            let (handle, _) = AbortHandle::new_pair();
+            let _cancel = ActiveRead(Some(handle.clone()));
+            Ok(blocking::unblock(move || {
+                let mut indices = Vec::new();
+                for (index, commit) in history.iter().enumerate() {
+                    if index % 256 == 0 && handle.is_aborted() {
+                        break;
+                    }
+                    if commit.id.contains(&query)
+                        || commit.author.to_lowercase().contains(&query)
+                        || commit.subject.to_lowercase().contains(&query)
+                    {
+                        indices.push(index);
+                    }
+                }
+                Arc::new(indices)
+            })
+            .await)
+        }
+    })
+}
 
 #[derive(Default)]
 struct WorktreeCache {
@@ -53,6 +100,7 @@ struct Reader {
     busy: bool,
     stream: Option<HistoryStream>,
     viewport: Option<(usize, usize)>,
+    history_requested: bool,
     last_lists: Option<Instant>,
     last_refresh: Option<Instant>,
     idle_polls: u8,
@@ -103,8 +151,7 @@ pub(super) struct Workbench {
     stats: Signal<Option<Arc<LineStatistics>>>,
     statistics_error: Signal<String>,
     history_query: Signal<String>,
-    filter_request: Stored<Arc<AtomicU64>>,
-    filtered: Signal<Option<Arc<Vec<usize>>>>,
+    matches: Resource<Arc<Vec<usize>>, ()>,
     file_query: Signal<String>,
     collapsed: Signal<[bool; 2]>,
     stash_tab: Signal<bool>,
@@ -128,8 +175,10 @@ enum Selection {
 
 impl Workbench {
     pub(super) fn new() -> Self {
+        let repository = signal_with(None, SignalEquals::Never);
+        let history_query = signal(String::new());
         Self {
-            repository: signal_with(None, SignalEquals::Never),
+            repository,
             git: stored(None),
             reader: stored(Reader::default()),
             poll_interval: signal(refresh_interval(0)),
@@ -138,9 +187,8 @@ impl Workbench {
             last_read_label: signal(String::new()),
             stats: signal_with(None, SignalEquals::Never),
             statistics_error: signal(String::new()),
-            history_query: signal(String::new()),
-            filter_request: stored(Arc::new(AtomicU64::new(0))),
-            filtered: signal_with(None, SignalEquals::Never),
+            history_query,
+            matches: history_matches(repository, history_query),
             file_query: signal(String::new()),
             collapsed: signal([false; 2]),
             stash_tab: signal(false),
@@ -242,8 +290,6 @@ impl Workbench {
         self.last_read_label.set(String::new());
         self.stats.set(None);
         self.statistics_error.set(String::new());
-        self.filtered.set(None);
-        self.filter_request.get().fetch_add(1, Ordering::Relaxed);
         self.history_query.set(String::new());
         self.file_query.set(String::new());
         self.collapsed.set([false; 2]);
@@ -306,7 +352,6 @@ impl Workbench {
             reader.last_refresh = reader.last_lists;
         });
         self.status.set(String::new());
-        self.filter_history();
     }
 
     fn record_read(self) {
@@ -318,22 +363,22 @@ impl Workbench {
         Some((self.git.get()?, self.repository.get_untracked()?))
     }
 
-    pub(super) fn on_focus(self, ui: Ui) {
+    pub(super) fn on_focus(self) {
         if self.reader.with(|r| {
             r.last_refresh
                 .is_none_or(|at| at.elapsed() >= refresh_interval(0))
         }) {
-            self.request_refresh(ui);
+            self.request_refresh();
         }
     }
 
-    fn request_refresh(self, ui: Ui) {
+    fn request_refresh(self) {
         self.reader.with(|r| r.refresh_requested = true);
         self.poll_interval.set(refresh_interval(0));
-        self.tick(ui);
+        self.tick();
     }
 
-    pub(super) fn tick(self, ui: Ui) {
+    pub(super) fn tick(self) {
         let Some((git, repo)) = self.data() else {
             return;
         };
@@ -397,7 +442,6 @@ impl Workbench {
                                     r.stream = None;
                                     r.retry_history = None;
                                 });
-                                self.filter_history();
                             }
                             changed_files
                         } else {
@@ -412,7 +456,7 @@ impl Workbench {
                         .status
                         .set(messages().refresh_failed(format!("{err:#}"))),
                 }
-                self.continue_history(ui);
+                self.continue_history();
             },
         );
     }
@@ -489,7 +533,12 @@ impl Workbench {
         );
     }
 
-    fn continue_history(self, _ui: Ui) {
+    fn request_history_page(self) {
+        self.reader.with(|r| r.history_requested = true);
+        self.continue_history();
+    }
+
+    fn continue_history(self) {
         let Some((git, repo)) = self.data() else {
             return;
         };
@@ -497,13 +546,11 @@ impl Workbench {
             || repo.commits.is_empty()
             || !self.history_query.get_untracked().is_empty()
         {
+            self.reader.with(|r| r.history_requested = false);
             return;
         }
         let action = self.reader.with(|r| {
-            if r.busy
-                || r.retry_history.is_some_and(|t| t > Instant::now())
-                || r.viewport
-                    .is_none_or(|(_, last)| last.saturating_add(12) < repo.commits.len())
+            if !r.history_requested || r.busy || r.retry_history.is_some_and(|t| t > Instant::now())
             {
                 return None;
             }
@@ -530,12 +577,10 @@ impl Workbench {
                         self.reader.with(|r| {
                             r.stream = stream;
                             r.retry_history = None;
+                            r.history_requested = false;
                         });
                         self.repository.set(Some(Arc::new(next)));
                         self.status.set(String::new());
-                        if !self.history_query.get_untracked().is_empty() {
-                            self.filter_history();
-                        }
                     }
                     Err(err) => {
                         self.reader.with(|r| {
@@ -549,46 +594,15 @@ impl Workbench {
         );
     }
 
-    fn filter_history(self) {
-        let generation = self.filter_request.get();
-        let request = generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let query = self.history_query.get_untracked().to_lowercase();
-        if query.is_empty() {
-            self.filtered.set(None);
-            return;
+    fn filtered(self) -> Option<Arc<Vec<usize>>> {
+        if self.history_query.with(String::is_empty) {
+            return None;
         }
-        let Some(repo) = self.repository.get_untracked() else {
-            return;
-        };
-        self.filtered.set(Some(Arc::default()));
-        self.read(
-            async move {
-                async_io::Timer::after(Duration::from_millis(130)).await;
-                let mut indices = Vec::new();
-                for (index, c) in repo.commits.iter().enumerate() {
-                    if index % 256 == 0 && generation.load(Ordering::Relaxed) != request {
-                        return None;
-                    }
-                    if c.id.contains(&query)
-                        || c.author.to_lowercase().contains(&query)
-                        || c.subject.to_lowercase().contains(&query)
-                    {
-                        indices.push(index);
-                    }
-                }
-                Some(indices)
-            },
-            move |indices| {
-                if let Some(indices) = indices
-                    && self
-                        .filter_request
-                        .try_with(|id| id.load(Ordering::Relaxed) == request)
-                        == Some(true)
-                {
-                    self.filtered.set(Some(Arc::new(indices)));
-                }
-            },
-        );
+        Some(if self.matches.loading() {
+            Arc::default()
+        } else {
+            self.matches.get().unwrap_or_default()
+        })
     }
 
     fn browse(self, ui: Ui, scope: HistoryScope) {
@@ -644,7 +658,7 @@ impl Workbench {
                 match result {
                     Ok(()) if self.opening.with(|slot| slot.0.is_some()) => {
                         // Refresh the current checkout without superseding a project selection.
-                        self.request_refresh(ui);
+                        self.request_refresh();
                     }
                     Ok(()) => self.open(ui, refresh_git, refresh_root),
                     Err(err) => {

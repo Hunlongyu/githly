@@ -117,10 +117,13 @@ fn lists_recycle_and_search_keeps_the_selected_git_object() {
     app.wait_for("text:file content 127").unwrap();
     app.press(&format!("role:button[{}]", messages().close_details()))
         .unwrap();
+    app.type_text("id:history-filter", "commit 139").unwrap();
+    app.clear("id:history-filter").unwrap();
     app.type_text("id:history-filter", "commit 132").unwrap();
     app.wait_for("text:commit 132").unwrap();
     app.wait_for_gone("text:commit 140", Duration::from_secs(5))
         .unwrap();
+    assert!(!app.shows("commit 139"));
     app.press(&format!(
         "role:button[{}]",
         crate::native::tr("清空搜索", "Clear search")
@@ -143,7 +146,11 @@ fn lists_recycle_and_search_keeps_the_selected_git_object() {
             .any(|t| t.contains(&messages().shown_commits(first_page + 100, "")))
     })
     .unwrap();
-    app.scroll("id:commit-list", px(5000.)).unwrap();
+    // The list prefetches beyond its render window. The loaded tail is
+    // still over one viewport away, beyond the near-end fallback.
+    let loaded_height = (first_page + 100) as f32 * COMMIT_ROW_HEIGHT;
+    let offset = loaded_height - 2. * rows.size.height.0 - 3. * COMMIT_ROW_HEIGHT;
+    app.scroll("id:commit-list", px(offset)).unwrap();
     app.wait_until("history continuation", Duration::from_secs(8), |screen| {
         screen
             .texts()
@@ -233,12 +240,10 @@ struct SwitchProps {
 #[component]
 fn SwitchPreview(props: SwitchProps) -> impl IntoElement {
     let ui = crate::native::test_ui();
-    ui.git.set(Some(Git {
-        executable: props.git.into(),
-        version: String::new(),
-    }));
-    ui.config
-        .update(|c| c.recent_projects = props.recent.into_iter().map(PathBuf::from).collect());
+    ui.config.update(|c| {
+        c.git_path = Some(props.git.into());
+        c.recent_projects = props.recent.into_iter().map(PathBuf::from).collect();
+    });
     ui.open_path(props.initial.into());
     let has_repo = computed(move || ui.workbench.has_repo());
     let seen_repository = stored(false);
@@ -267,12 +272,7 @@ fn SwitchPreview(props: SwitchProps) -> impl IntoElement {
         .child(text(move || {
             format!("Returns to welcome: {}", returns_to_welcome.get())
         }))
-        .child(when(
-            move || ui.message.with(Option::is_some),
-            move || {
-                text(move || ui.message.get().unwrap_or_default()).test_id("project-open-error")
-            },
-        ))
+        .child(ui.notice_view())
 }
 
 #[test]
@@ -370,7 +370,7 @@ printf 'test-token\0/\0'
     assert!(!pending.shows(messages().welcome()));
     app.wait_for("text:commit 2").unwrap();
     choose(&mut app, invalid.path());
-    app.wait_for("id:project-open-error").unwrap();
+    app.wait_for("role:alert").unwrap();
     assert!(app.shows("commit 2"));
     assert!(app.shows(&second.path().file_name().unwrap().to_string_lossy()));
     assert!(app.shows("Returns to welcome: 0"));

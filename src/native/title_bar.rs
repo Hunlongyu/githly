@@ -212,9 +212,7 @@ fn project_menu(ui: Ui, root: PathBuf, recent: Vec<PathBuf>) -> impl IntoElement
             ui.pick(false)
         }))
         .child(project_action(messages().clear_recent(), move || {
-            ui.config.update(|c| c.recent_projects.clear());
-            ui.save();
-            ui.notice(messages().recent_cleared().into());
+            ui.clear_recent();
         }))
         .child(separator())
         .child(project_action(messages().close_project(), move || {

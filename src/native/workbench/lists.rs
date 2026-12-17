@@ -740,7 +740,7 @@ impl Workbench {
                         let Some((git, repo)) = self.data() else {
                             return;
                         };
-                        let filtered = self.filtered.get_untracked();
+                        let filtered = untracked(|| self.filtered());
                         let count = filtered.as_ref().map_or(repo.commits.len(), |v| v.len());
                         if count == 0 {
                             return;
@@ -790,21 +790,17 @@ impl Workbench {
             }
         });
         let list = list(
-            move || {
-                self.filtered.with(|f| match f {
-                    Some(indices) => indices.len(),
-                    None => self
-                        .repository
-                        .with(|r| r.as_ref().map_or(0, |r| r.commits.len())),
-                })
+            move || match self.filtered() {
+                Some(indices) => indices.len(),
+                None => self
+                    .repository
+                    .with(|r| r.as_ref().map_or(0, |r| r.commits.len())),
             },
             move |at| {
                 dynamic(move || {
                     let repo = self.repository.get()?;
                     let row = at.index();
-                    let i = self
-                        .filtered
-                        .with(|f| f.as_ref().map_or(Some(row), |f| f.get(row).copied()))?;
+                    let i = self.filtered().map_or(Some(row), |f| f.get(row).copied())?;
                     let commit = repo.commits.get(i)?.clone();
                     let options = ui.config.with(|config| config.history_display.clone());
                     let mut row = button()
@@ -884,8 +880,19 @@ impl Workbench {
         .element_ref(&self.history_list)
         .on_viewable_items_change(move |event: &ViewableItems| {
             self.reader.with(|r| r.viewport = event.viewable);
-            self.continue_history(ui);
         })
+        .on_prefetch(move |rows: &std::ops::RangeInclusive<usize>| {
+            if self.repository.with_untracked(|r| {
+                r.as_ref()
+                    .is_some_and(|r| r.commits.len().checked_sub(1) == Some(*rows.end()))
+            }) {
+                self.request_history_page();
+            }
+        })
+        // A direct jump can put the end inside the rendered window, leaving
+        // no rows beyond it for the prefetch event.
+        .load_more_threshold(0.5)
+        .on_load_more(move || self.request_history_page())
         .estimated_item_size(px(COMMIT_ROW_HEIGHT))
         .flex_1()
         .empty(

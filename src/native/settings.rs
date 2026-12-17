@@ -1,7 +1,7 @@
 use super::title_bar::{Icon, icon};
 use super::{Ui, action, worker};
 use crate::config::{Appearance, Config, HistoryDisplay, MotionPreference};
-use crate::i18n::{Language, Locale, messages};
+use crate::i18n::{Language, Locale};
 use nsh_base::{dialog, link, radio, radio_group, switch, tab, tabs, theme};
 use nsh_core::prelude::*;
 
@@ -578,12 +578,7 @@ fn general(ui: Ui, locale: Locale) -> impl IntoElement {
                             .text_color(move || theme().muted_foreground)
                             .into_element()
                     } else {
-                        action(locale.clear_recent(), move || {
-                            ui.config.update(|c| c.recent_projects.clear());
-                            ui.save();
-                            ui.notice(messages().recent_cleared().to_owned());
-                        })
-                        .into_element()
+                        action(locale.clear_recent(), move || ui.clear_recent()).into_element()
                     }
                 })),
         )
@@ -600,7 +595,7 @@ fn git_settings(ui: Ui, locale: Locale) -> impl IntoElement {
     ) -> impl IntoElement {
         button()
             .accessibility_label(name)
-            .disabled(move || ui.detecting.get())
+            .disabled(move || ui.git.loading())
             .disabled_style(|s| s.opacity(0.5))
             .h(px(28.))
             .px(px(10.))
@@ -638,9 +633,9 @@ fn git_settings(ui: Ui, locale: Locale) -> impl IntoElement {
                         .items_center()
                         .gap(px(6.))
                         .child(view().size(px(6.)).rounded_full().bg(move || {
-                            if ui.detecting.get() {
+                            if ui.git.loading() {
                                 theme().muted_foreground
-                            } else if ui.git.with(Option::is_some) {
+                            } else if ui.git.with(|git| git.is_some()) {
                                 AdaptiveColor::rgb(0x33754b, 0x72c892)
                             } else {
                                 AdaptiveColor::rgb(0x895503, 0xe5ba7d)
@@ -648,11 +643,11 @@ fn git_settings(ui: Ui, locale: Locale) -> impl IntoElement {
                         }))
                         .child(
                             text(move || {
-                                if ui.detecting.get() {
+                                if ui.git.loading() {
                                     return locale.detecting().to_owned();
                                 }
                                 ui.git.with(|g| {
-                                    g.as_ref().map_or_else(
+                                    g.map_or_else(
                                         || locale.git_missing().to_owned(),
                                         |g| g.version.trim_start_matches("git version ").to_owned(),
                                     )
@@ -664,7 +659,7 @@ fn git_settings(ui: Ui, locale: Locale) -> impl IntoElement {
         )
         .child(dynamic(move || {
             ui.git.with(|git| {
-                git.as_ref().map(|git| {
+                git.map(|git| {
                     let path = git.executable.display().to_string();
                     text(path.clone())
                         .test_id("git-executable-path")
@@ -712,7 +707,10 @@ fn git_settings(ui: Ui, locale: Locale) -> impl IntoElement {
             },
         ))
         .child(dynamic(move || {
-            ui.git_error.get().map(|error| {
+            if ui.git.loading() {
+                return None;
+            }
+            ui.git.error().map(|error| {
                 text(error)
                     .text_size(px(12.))
                     .text_color(move || theme().destructive)
@@ -778,6 +776,7 @@ fn heading(label: &'static str) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::messages;
     use nsh_engine::EngineConfig;
     use nsh_testing::Headless;
     use std::time::Duration;

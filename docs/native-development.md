@@ -1,10 +1,10 @@
 # Githly 原生开发进度
 
-当前 Cargo 版本为 0.1.15。自动 CI 和标签发布的目标是 Windows x64。
+当前 Cargo 版本为 0.1.16。自动 CI 和标签发布的目标是 Windows x64。
 
 ## 技术与构建
 
-- 固定 Rust 1.99.1 和 NSH 0.9.0。Windows 使用 MSVC，Linux 使用 GTK 4.14 或更高版本。
+- 固定 Rust 1.99.1 和 NSH 0.10.0。Windows 使用 MSVC，Linux 使用 GTK 4.14 或更高版本。
 - 系统 Git CLI，异步读取；不内置 Git，不引入 libgit2。
 - 日常使用 `cargo build` / `cargo run`。Windows 单文件发布使用 `./scripts/build-windows.ps1` 静态链接 C 运行库并裁剪 NSH 宿主注册表。
 - Cargo 使用默认 CPU 并发，没有固定 jobs 限制。
@@ -16,19 +16,21 @@
 - 文本补丁直接传给 NSH `DiffView`，启用 `editor` 以显示双栏差异、自动换行、行号和行内改动。图片对比的两侧各使用一个 `Image`，透明区域使用 `ColorSwatch` 的棋盘格。[DiffView](https://nsh.dev/elements/diff-view/) · [Image](https://nsh.dev/elements/image/)
 - 工作区的分组文件使用 `Tree`，提交历史和详情文件使用 `list`，可拖动分栏使用 `ResizablePanel`。设置使用 `Dialog`、`Tabs`、`RadioGroup` 和 `Switch`。提交关系图按可见行绘制 Git 父子关系。发行包携带 [NSH 许可证](../assets/licenses/NSH-LICENSE-APACHE)。
 
-### NSH 0.9 升级后的组件分工
+### NSH 0.10 的组件分工
 
 | 功能 | 使用的上游能力 | Githly 负责的部分 |
 | --- | --- | --- |
 | 标题栏和工具栏 | 图标按钮直接承载 `Tooltip` 和无障碍名称，普通 `Button` 直接接收文字。设置提示通过 `key_label` 显示当前平台的组合键 | 按钮的图标、文案和动作 |
 | 分支和工作树选择器 | `Select` 负责打开菜单、选中状态和键盘导航 | 新版弹层默认与触发按钮同宽。应用按窗口可用空间设置弹层的最小和最大宽度，给分支名和工作树路径留出空间 |
 | 工作区文件树 | `TreeItem::expandable` 将空分组标记为文件夹，`Tooltip` 显示文件路径 | 已跟踪和未跟踪标题按滚动位置同时吸附。行移出或在静止指针下移动时，取消已打开及等待中的路径提示 |
-| 提交历史 | Rust `list()` 按可见行挂载内容并报告视口变化 | 按 Git 父子关系排列图线，分批读取提交，按提交 ID 恢复选择 |
+| 提交历史 | Rust `list()` 按可见行挂载内容，通过 `on_prefetch` 和 `on_load_more` 通知应用续载 | 按 Git 父子关系排列图线，分批读取提交，按提交 ID 恢复选择 |
+| 提交搜索和 Git 检测 | `async_computed` 跟踪搜索词和提交快照，`Resource` 管理 Git 检测结果、加载状态和错误 | 搜索等待输入停顿 130 毫秒后在后台扫描。检测通过后才保存新 Git 路径 |
+| 分栏和提示 | `ResizablePanel` 支持 Tab 聚焦分隔线和方向键调整尺寸，`Toast` 支持指定无障碍角色 | 保存分栏尺寸，区分普通状态与错误警报 |
 | 大型文本 Diff | `DiffView` 负责双栏布局、词级高亮和差异块导航 | 按差异块和字节预算分页，单个超大差异块使用可选择的统一文本 |
 | 图片 Diff | `Image` 显示解码后的 RGBA，`ColorSwatch` 提供透明背景 | 限制 Git 对象读取量、解码尺寸与内存，再生成预览。WebP 由 `image/webp` 解码 |
 | 应用更新 | `nsh-updater` 选择版本并校验长度与 SHA-256，Windows 使用 NSH 的网络客户端 | 核对官方资产地址，处理镜像回退，区分单文件与 Inno 安装。网络引擎要求 `ureq ~3.5.2`，与应用共用该版本以启用 Windows 系统代理 |
 
-大补丁仍需分页，因为软换行时 DiffView 会计算所有逻辑行的高度。文件树继续处理整行提示，因为 NSH 的滚动取消逻辑只覆盖文本片段上的提示。[DiffView 行高计算](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-base/src/diff/controller.rs#L310-L355) · [滚动时的提示处理](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-core/src/core/overlay.rs#L1794-L1825)
+大补丁仍需分页，因为软换行时 DiffView 会计算所有逻辑行的高度。文件树继续处理整行提示，因为 NSH 的滚动取消逻辑只覆盖文本片段上的提示。[DiffView 行高计算](https://github.com/longbridge/nsh/blob/292a3489fbffc1002c8f6b70df44212d704f5316/crates/nsh-base/src/diff/controller.rs#L501-L558) · [滚动时的提示处理](https://github.com/longbridge/nsh/blob/292a3489fbffc1002c8f6b70df44212d704f5316/crates/nsh-core/src/core/overlay.rs#L1869-L1898)
 
 ### Windows x64 发行体积
 
@@ -45,9 +47,9 @@
 
 按两版源码、各自锁文件和 Windows 发行补丁在同机重新链接，用 MAP 与 PDB 对照实际保留的代码。裁剪前的两次重建相差 688.4 KiB 机器码，按链接后的符号归属，NSH 占 523.0 KiB（76%）。其中 `nsh-core` 增加 407.0 KiB，集中在核心状态、布局与元素实现，Windows 宿主增加 116.2 KiB，`nsh-base` 控件库减少 14.3 KiB。fat LTO 会内联并合并泛型代码，旧版重建的机器码段与已发布文件相差约 8.7 KiB，因此这些数字用于定位主要来源。
 
-Windows 界面使用系统字体，SVG 预览也会为文字加载系统字体。启用 `nsh-core/woff-gate` 后，发行 EXE 移除了 WOFF/WOFF2 解码代码和两版都有的 122,784 字节 Brotli 字典。更新方面，Githly 仍使用 `nsh-updater` 校验清单和下载，配合自己的便携版和 Inno 安装流程。CI 检查发行 EXE 中的解码器和整包更新宿主特征字符串。[NSH 字体解码开关](https://github.com/longbridge/nsh/blob/v0.9.0/crates/nsh-core/src/text/woff.rs#L10-L22) · [发布与更新](releases.md)
+Windows 界面使用系统字体，SVG 预览也会为文字加载系统字体。启用 `nsh-core/woff-gate` 后，发行 EXE 移除了 WOFF/WOFF2 解码代码和两版都有的 122,784 字节 Brotli 字典。更新方面，Githly 仍使用 `nsh-updater` 校验清单和下载，配合自己的便携版和 Inno 安装流程。CI 检查发行 EXE 中的解码器和整包更新宿主特征字符串。[NSH 字体解码开关](https://github.com/longbridge/nsh/blob/292a3489fbffc1002c8f6b70df44212d704f5316/crates/nsh-core/src/text/woff.rs#L10-L22) · [发布与更新](releases.md)
 
-上游的 Rust API 改名、组件特性和测试行为见 [NSH 0.9.0 发布说明](https://github.com/longbridge/nsh/releases/tag/v0.9.0)。Windows 宿主的裁剪和更新包的安装条件见[发布与更新](releases.md)。
+上游的 Rust API、组件特性和测试行为见 [NSH 0.10.0 发布说明](https://github.com/longbridge/nsh/releases/tag/v0.10.0)。Windows 宿主的裁剪和更新包的安装条件见[发布与更新](releases.md)。
 
 ## 已实现
 
@@ -120,7 +122,7 @@ Inno Setup 6.7.4 实际编译通过；已生成安装包（约 8.2 MiB）、便�
 
 ## 自动刷新与滚动续载
 
-Git 查询、历史解析、图布局和历史搜索在后台执行；没有变化时不替换仓库快照，引用不变时复用历史与图布局。滚动至距已加载末尾约半屏时续载，每批 100 条，共享已有批次的字符串和图数据；同一浏览会话沿一个 Git 输出流继续读取，不对每个后续批次从 HEAD 重扫。每批输出限 8 MiB、读取超时 20 秒，最多一个续载任务；失败后至少等待 60 秒重试。
+Git 查询、历史解析、图布局和历史搜索在后台执行；没有变化时不替换仓库快照，引用不变时复用历史与图布局。当列表预取范围到达末行或滚动至距末尾半屏时续载，每批 100 条，共享已有批次的字符串和图数据；同一浏览会话沿一个 Git 输出流继续读取，不对每个后续批次从 HEAD 重扫。每批输出限 8 MiB、读取超时 20 秒，最多一个续载任务；失败后至少等待 60 秒重试。
 
 当前所选提交独立保存，外部提交、重置或切分支不会将 Diff 错配到新列表索引。历史变动保留滚动锚点；浏览旧历史期间先提示有更新，回到顶部后自动应用新历史。工作区 Diff 保留打开时的快照，界面明确说明重新选择文件查看最新内容。
 

@@ -449,6 +449,7 @@ impl Detail {
                                         .child(file_toolbar(path))
                                         .child(
                                             text(message.to_string())
+                                                .role(AccessibilityRole::Status)
                                                 .p(px(16.))
                                                 .text_sm()
                                                 .text_color(move || theme().muted_foreground),
@@ -721,14 +722,7 @@ impl ImageSide {
                                         .size_full()
                                         .disabled(true)
                                         .color(transparent_black())
-                                        .checkerboard_color(move || {
-                                            let color = theme().muted;
-                                            if nsh_core::element::dark() {
-                                                color.dark
-                                            } else {
-                                                color.light
-                                            }
-                                        })
+                                        .checkerboard_color(move || color(theme().muted))
                                         .checkerboard_size(px(12.)),
                                 ),
                         )

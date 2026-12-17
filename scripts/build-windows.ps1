@@ -12,22 +12,25 @@ try {
     $metadata = cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc @offlineArgs
     if ($LASTEXITCODE) { throw 'Could not resolve the locked Windows dependencies.' }
     $packages = ($metadata | ConvertFrom-Json).packages
-    $nshVersion = '0.9.0'
+    $nshVersion = '0.10.0'
     $crates = @(
         @{
             name = 'nsh-platform-windows'; file = 'src/app.rs'
-            original = '546a8c8b409f0054dc448b5ee122b7f7ebe37e3e79e8069931dca5c7d1e14ec3'
-            patched = '91dce8585d9ce8d3b839252607f88c11e67e2a10ee594defc99652f73cd0d215'
-            checksum = 'cc4854f4c7d23fa6d0633adafcb60abbeeb3c626470ae142f008a3dc2018c999'
+            original = '55653365cdec8883db4ff115c50fe8066302a528d74a33fb28f530a98053ce30'
+            patched = '8c168bc3363c3f99c2e284bc6ab95036e6772b3c8b8a8da70a46b234bfacc6eb'
+            checksum = 'aa9c034ca5fdfe3f6316ee28d6ccb55c71decd9761be2630b4ca78aba1452420'
         }
         @{
             name = 'nsh-engine'; file = 'src/lib.rs'
-            original = '9e79e87b6cdbf81814cd942c36df2ba4fc9b65ceb063c442b5b24ff0a1316b5e'
-            patched = '6ac3f4cbc0327cbb23e021fce1068f707a8d2cb947f44b0bc45e5cac195e26a9'
-            checksum = '519774552341f7d9a400e0d23448dd8af9f888209a1e91c884a80f0550979aa7'
+            original = '4edba1843d25f9928a5f90070b0071e9e4afbcf776c5e3e6a70c4d6ef1e019f1'
+            patched = 'b3b7a0ba98308af7805b4727880aff7a2a7b322b4d961a36483f11e2a0c40b68'
+            checksum = '61828048a67014c0ff854e3ec5ea7d4abffba072f3269fab69490428047a93e5'
         }
     )
-    $cache = [IO.Directory]::CreateDirectory((Join-Path $projectRoot 'target/nsh-host')).FullName
+    # rust-cache prunes source files under target but can restore their empty
+    # directories. Keep the patched sources outside its cache on Actions.
+    $cachePath = if ($env:GITHUB_ACTIONS -eq 'true') { 'dist/nsh-host' } else { 'target/nsh-host' }
+    $cache = [IO.Directory]::CreateDirectory((Join-Path $projectRoot $cachePath)).FullName
     $localLock = [IO.File]::ReadAllText((Join-Path $projectRoot 'Cargo.lock'))
     $cargoConfig = @()
     foreach ($crate in $crates) {

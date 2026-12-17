@@ -81,9 +81,7 @@ impl Workbench {
         } else {
             ""
         };
-        let count = self
-            .filtered
-            .with(|filter| filter.as_ref().map_or(repo.commits.len(), |f| f.len()));
+        let count = self.filtered().map_or(repo.commits.len(), |f| f.len());
         messages().shown_commits(count, note)
     }
 
@@ -654,6 +652,7 @@ impl Workbench {
                 move || !self.status.get().is_empty(),
                 move || {
                     text(move || self.status.get())
+                        .role(AccessibilityRole::Status)
                         .text_size(px(12.))
                         .px(px(12.))
                         .py(px(4.))
@@ -694,7 +693,9 @@ impl Workbench {
 
     fn search_history(self, query: &str) {
         self.history_query.set(query.to_owned());
-        self.filter_history();
+        if !query.is_empty() {
+            self.reader.with(|r| r.history_requested = false);
+        }
         self.history_list
             .scroll_to_index(0, Percentage(0.), px(0.), false);
     }
@@ -750,7 +751,7 @@ mod worktree_tests {
             executable: props.git.into(),
             version: String::new(),
         };
-        ui.git.set(Some(git.clone()));
+        ui.git.mutate(git.clone());
         ui.workbench.open(ui, git, props.root.into());
         when(
             move || ui.workbench.has_repo(),

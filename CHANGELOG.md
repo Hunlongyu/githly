@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.1.16 · 2026-12-17
+
+- 桌面界面升级至 NSH 0.10.0。提交历史使用列表内置的预取和续载通知，滚动或按 End 键接近末尾时会自动读取下一批提交。
+- 提交搜索会在输入变化时取消上一次查询。选择新的 Git 程序时，如果检测失败，仍可继续使用原来的 Git。
+- 现在可用键盘调整分栏宽度和高度。按 Tab 聚焦分隔线，再按方向键调整。
+- 长提示会自动换行，关闭按钮保持在提示框内。屏幕阅读器会将清空最近项目的提示读作普通状态，将错误读作警报。
+
+**English**
+
+- Updated the desktop UI to NSH 0.10.0. The history list now uses built-in prefetch and load-more events to fetch the next batch of commits as you scroll or press End.
+- Changing the search text cancels the previous commit search. If a newly selected Git executable fails validation, Githly keeps using the working one.
+- Press Tab to focus a panel divider, then use the arrow keys to adjust the panel width or height.
+- Long notifications wrap to keep the dismiss button inside the message box. Screen readers distinguish the confirmation after clearing recent projects from error alerts.
+
 ## v0.1.15 · 2026-12-10
 
 - 桌面界面升级至 NSH 0.9.0。分支和工作树选择菜单会随窗口宽度调整，给较长的分支名和路径留出更多空间。

@@ -97,22 +97,35 @@ fn worker<T: Send + 'static>(
 #[derive(Clone, Copy)]
 struct Ui {
     config: Signal<Config>,
-    git: Signal<Option<Git>>,
+    git: Resource<Git, String>,
     detail: detail::Detail,
     workbench: workbench::Workbench,
     settings: settings::Settings,
     writer: Stored<Option<ConfigWriter>>,
-    detecting: Signal<bool>,
-    detection: Stored<u64>,
-    git_error: Signal<Option<String>>,
+    detection: Signal<Option<GitRequest>>,
     pending_path: Stored<Option<PathBuf>>,
-    message: Signal<Option<String>>,
+    message: Signal<Option<(AccessibilityRole, String)>>,
     owner: Owner,
+}
+
+#[derive(Clone)]
+struct GitRequest {
+    path: Option<PathBuf>,
+    persist: bool,
 }
 
 impl Ui {
     fn notice(self, message: String) {
-        self.message.set(Some(message));
+        self.message.set(Some((AccessibilityRole::Alert, message)));
+    }
+
+    fn clear_recent(self) {
+        self.config.update(|c| c.recent_projects.clear());
+        self.save();
+        self.message.set(Some((
+            AccessibilityRole::Status,
+            messages().recent_cleared().to_owned(),
+        )));
     }
 
     fn save(self) {
@@ -129,46 +142,35 @@ impl Ui {
     }
 
     fn detect(self, path: Option<PathBuf>, persist: bool) {
-        self.detecting.set(true);
-        self.git_error.set(None);
-        let id = self.detection.with(|i| {
-            *i += 1;
-            *i
-        });
-        worker(Git::detect(path.clone()), move |result| {
-            if self.detection.with(|latest| *latest) != id {
-                return;
-            }
-            self.detecting.set(false);
-            match result {
-                Ok(git) => {
-                    self.workbench.use_git(git.clone());
-                    self.git.set(Some(git));
-                    if persist {
-                        self.config.update(|c| c.git_path = path);
-                        self.save();
-                    }
-                    if let Some(path) = self.pending_path.with(Option::take) {
-                        self.open_path(path);
-                    }
-                }
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    self.git_error.set(Some(message.clone()));
-                    self.notice(message);
-                }
-            }
-        });
+        self.detection.set(Some(GitRequest { path, persist }));
+    }
+
+    fn finish_detection(self) {
+        if let Some(error) = self.git.error() {
+            self.notice(error);
+            return;
+        }
+        let Some(git) = self.git.get() else { return };
+        self.workbench.use_git(git);
+        if let Some(request) = self.detection.get_untracked()
+            && request.persist
+        {
+            self.config.update(|c| c.git_path = request.path);
+            self.save();
+        }
+        if let Some(path) = self.pending_path.with(Option::take) {
+            self.open_path(path);
+        }
     }
 
     fn open_path(self, path: PathBuf) {
         if self.workbench.project_root().as_ref() == Some(&path) {
             self.workbench.cancel_open();
-        } else if let Some(git) = self.git.get_untracked() {
+        } else if let Some(git) = untracked(|| self.git.get()) {
             self.workbench.open(self, git, path);
         } else {
             self.pending_path.replace(Some(path));
-            if !self.detecting.get_untracked() {
+            if !untracked(|| self.git.loading()) {
                 self.detect(self.config.with_untracked(|c| c.git_path.clone()), false);
             }
         }
@@ -230,11 +232,7 @@ impl Ui {
             header = header.child(toolbar_icon(
                 messages().clear_recent(),
                 Icon::ListX,
-                move || {
-                    self.config.update(|c| c.recent_projects.clear());
-                    self.save();
-                    self.notice(messages().recent_cleared().to_owned());
-                },
+                move || self.clear_recent(),
             ));
         }
         let mut projects = view()
@@ -293,7 +291,7 @@ impl Ui {
                     .child(text("Githly").text_2xl().font_weight(FontWeight::SEMIBOLD))
                     .child(text(messages().welcome()).text_color(theme().muted_foreground))
                     .child(when(
-                        move || self.git.with(Option::is_some),
+                        move || self.git.with(|git| git.is_some()),
                         move || {
                             button()
                                 .test_id("load-project-zone")
@@ -327,13 +325,13 @@ impl Ui {
                     ))
                     .child(dynamic(move || {
                         let mut controls = view().items_center().gap_2();
-                        if self.detecting.get() {
+                        if self.git.loading() {
                             controls = controls.child(text(messages().detect_system_git()));
                         } else if self.git.get().is_none() {
                             controls = controls
                                 .child(text(
-                                    self.git_error
-                                        .get()
+                                    self.git
+                                        .error()
                                         .unwrap_or_else(|| messages().no_git().to_owned()),
                                 ))
                                 .child(action(messages().detect_again(), move || {
@@ -364,40 +362,61 @@ fn make_ui(
 ) -> Ui {
     let owner = Owner::current();
     provide_context(WindowOwner(owner));
-    let message = signal(error);
+    let message = signal(error.map(|error| (AccessibilityRole::Alert, error)));
     let writer = if can_save {
         let (send_errors, errors) = async_channel::unbounded();
         match ConfigWriter::start(store, send_errors) {
             Ok(writer) => {
                 spawn(async move {
                     while let Ok(error) = errors.recv().await {
-                        message.set(Some(messages().save_failed(error)));
+                        message.set(Some((
+                            AccessibilityRole::Alert,
+                            messages().save_failed(error),
+                        )));
                     }
                 });
                 Some(writer)
             }
             Err(error) => {
-                message.set(Some(messages().save_failed(error)));
+                message.set(Some((
+                    AccessibilityRole::Alert,
+                    messages().save_failed(error),
+                )));
                 None
             }
         }
     } else {
         None
     };
-    Ui {
+    // A retry can target the same path. NSH drops superseded loads and
+    // keeps the last working Git executable if a replacement fails.
+    let detection = signal_with(None::<GitRequest>, SignalEquals::Never);
+    let git = resource(
+        move || detection.get(),
+        |request, _| async move {
+            blocking::unblock(move || futures_lite::future::block_on(Git::detect(request.path)))
+                .await
+                .map_err(|error| format!("{error:#}"))
+        },
+    );
+    let ui = Ui {
         config: element::signal_with(config, SignalEquals::Never),
-        git: element::signal_with(None, SignalEquals::Never),
+        git,
         detail: detail::Detail::new(),
         workbench: workbench::Workbench::new(),
         settings: settings::Settings::new(),
         writer: stored(writer),
-        detecting: signal(false),
-        detection: stored(0),
-        git_error: signal(None),
+        detection,
         pending_path: stored(project),
         message,
         owner,
-    }
+    };
+    effect(move || {
+        if matches!(git.state(), ResourceState::Ready | ResourceState::Errored) {
+            untracked(|| ui.finish_detection());
+        }
+    });
+    ui
 }
 
 #[cfg(test)]
@@ -463,7 +482,7 @@ pub(super) fn root(startup: crate::Startup) -> impl IntoElement {
         let regained_focus = previous_focus.replace(Some(focused)) == Some(false) && focused;
         if has_repo.get() {
             if regained_focus {
-                untracked(|| ui.workbench.on_focus(ui));
+                untracked(|| ui.workbench.on_focus());
             }
             let timer = element::set_interval(
                 if focused {
@@ -471,7 +490,7 @@ pub(super) fn root(startup: crate::Startup) -> impl IntoElement {
                 } else {
                     Duration::from_secs(600)
                 },
-                move || ui.workbench.tick(ui),
+                move || ui.workbench.tick(),
             );
             cleanup(move || timer.cancel());
         }
@@ -508,7 +527,7 @@ impl Ui {
     fn notice_view(self) -> impl IntoElement {
         dynamic(move || {
             let mut slot = view().absolute().bottom(px(16.)).right(px(16.));
-            if let Some(message) = self.message.get() {
+            if let Some((role, message)) = self.message.get() {
                 let motion = self.config.with_untracked(|c| match c.motion {
                     MotionPreference::System => !element::reduce_motion(),
                     MotionPreference::Subtle => true,
@@ -516,6 +535,8 @@ impl Ui {
                 });
                 let dismiss = move || self.message.set(None);
                 let mut notification = toast()
+                    .role(role)
+                    .accessibility_label(message.clone())
                     .on_dismiss_request(dismiss)
                     .max_w(px(480.))
                     .flex_row()
@@ -552,6 +573,37 @@ mod tests {
     use nsh_testing::Headless;
 
     const MESSAGE: &str = "Could not read worktrees: Could not start Git: The directory name is invalid. (os error 267)";
+
+    #[component]
+    fn DetectionWindow() -> impl IntoElement {
+        let ui = test_ui();
+        ui.detect(None, false);
+        view()
+            .flex_1()
+            .child(text(move || {
+                ui.git.with(|git| match git {
+                    Some(_) if ui.config.with(|c| c.git_path.is_none()) => "Using system Git",
+                    _ => "No system Git",
+                })
+            }))
+            .child(action("Choose missing Git", move || {
+                ui.detect(Some(PathBuf::from("missing-git")), true)
+            }))
+            .child(action("Clear recent", move || ui.clear_recent()))
+            .child(ui.notice_view())
+    }
+
+    #[test]
+    fn failed_git_selection_keeps_working_git_and_announces_errors_as_alerts() {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<DetectionWindow>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:Using system Git").unwrap();
+        app.press("text:Clear recent").unwrap();
+        app.wait_for("role:status").unwrap();
+        app.press("text:Choose missing Git").unwrap();
+        app.wait_for("role:alert").unwrap();
+        assert!(app.shows("Using system Git"));
+    }
 
     #[component]
     fn NoticeWindow() -> impl IntoElement {

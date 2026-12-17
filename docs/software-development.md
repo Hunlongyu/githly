@@ -4,7 +4,7 @@
 状态：原生客户端开发中，完整功能与性能验收待进行  
 软件名称：Githly（品牌名首字母大写）  
 优先平台：Windows，保留跨平台能力  
-界面技术：Rust 与 NSH 0.9.0，使用对应操作系统的原生后端<br>
+界面技术：Rust 与 NSH 0.10.0，使用对应操作系统的原生后端<br>
 Git 来源：用户系统中已安装的 Git
 
 本软件服务于由 AI 执行代码修改、提交、合并和同步的开发方式。用户通过面板查看项目状态、更改规模、分支和提交历史，在需要了解具体变化时打开简单的左右 Diff。产品不建立逐行代码审查流程。
@@ -197,7 +197,7 @@ Git 本身允许部分带未提交更改的切换，上述条件属于保守的�
 | 层次 | 已采用方案 | 使用范围 |
 | --- | --- | --- |
 | 语言与构建 | Rust stable + Cargo | 在实施时固定兼容的工具链与依赖版本，提交 Cargo.lock，发布使用锁定依赖构建 |
-| 界面与后端 | NSH 0.9.0 | 按操作系统链接 nsh-platform-windows、nsh-platform-macos 或 nsh-platform-linux |
+| 界面与后端 | NSH 0.10.0 | 按操作系统链接 nsh-platform-windows、nsh-platform-macos 或 nsh-platform-linux |
 | 工程组织 | 按更改、历史、Stash、设置等能力组织 Rust 模块 | 共用 Git 执行、刷新和配置服务；Git 数据解析与图布局算法可脱离 UI 测试，复杂后再拆分 crate |
 | UI 状态 | NSH Signal、Owner 与事件回调 | 保存项目、浏览范围、选择与加载状态；后台传递有版本的数据结果，UI 短时应用更新 |
 | Git 引擎 | 用户已安装的系统 Git | 直接传递子进程参数；不内置 Git，不使用 git2、libgit2 或 gix |
@@ -213,7 +213,7 @@ Git 本身允许部分带未提交更改的切换，上述条件属于保守的�
 
 ### NSH 原生组件
 
-应用固定使用 NSH 0.9.0 的 Rust API。`nsh_base::diff_view` 接收 Git 补丁，负责增删行、词级差异、选区、自动换行和变化块导航。Git 对象、路径及仓库快照由应用管理。
+应用固定使用 NSH 0.10.0 的 Rust API。`nsh_base::diff_view` 接收 Git 补丁，负责增删行、词级差异、选区、自动换行和变化块导航。Git 对象、路径及仓库快照由应用管理。
 
 Windows 使用 Win32，macOS 使用 AppKit，Linux 使用 GTK 4。通过 `nsh-testing` 在无窗口环境挂载相同的 Rust 组件树，检查事件、可访问角色及布局。
 
